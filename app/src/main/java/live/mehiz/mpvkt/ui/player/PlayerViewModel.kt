@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.Log
@@ -16,6 +17,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import `is`.xyz.mpv.MPVLib
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope
@@ -24,9 +26,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -39,12 +45,14 @@ import live.mehiz.mpvkt.preferences.PlayerPreferences
 import live.mehiz.mpvkt.ui.custombuttons.CustomButtonsUiState
 import live.mehiz.mpvkt.ui.custombuttons.getButtons
 import org.koin.java.KoinJavaComponent.inject
+import java.lang.ref.WeakReference
 import kotlin.properties.ReadOnlyProperty
 import kotlin.reflect.KProperty
 
 class PlayerViewModelProviderFactory(
   private val activity: PlayerActivity,
 ) : ViewModelProvider.Factory {
+  @Suppress("UNCHECKED_CAST")
   override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
     return PlayerViewModel(activity) as T
   }
@@ -52,8 +60,14 @@ class PlayerViewModelProviderFactory(
 
 @Suppress("TooManyFunctions")
 class PlayerViewModel(
-  private val activity: PlayerActivity,
+  activity: PlayerActivity,
 ) : ViewModel() {
+  private val appContext: Context = activity.applicationContext
+  private val activityRef = WeakReference(activity)
+  private val audioManager: AudioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+  private val inputMethodManager: InputMethodManager =
+    appContext.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+
   private val playerPreferences: PlayerPreferences by inject(PlayerPreferences::class.java)
   private val gesturePreferences: GesturePreferences by inject(GesturePreferences::class.java)
   private val audioPreferences: AudioPreferences by inject(AudioPreferences::class.java)
@@ -70,7 +84,7 @@ class PlayerViewModel(
           // case we don't want to override it
           if (_primaryButtonTitle.value.isEmpty()) setPrimaryCustomButtonTitle(it)
         }
-        activity.setupCustomButtons(buttons)
+        activityRef.get()?.setupCustomButtons(buttons)
         _customButtons.update { _ -> CustomButtonsUiState.Success(buttons) }
       } catch (e: Exception) {
         Log.e(TAG, e.message ?: "Unable to fetch buttons")
@@ -93,21 +107,39 @@ class PlayerViewModel(
   val duration by MPVLib.propInt["duration"].collectAsState(viewModelScope)
   private val currentMPVVolume by MPVLib.propInt["volume"].collectAsState(viewModelScope)
 
-  val currentVolume = MutableStateFlow(activity.audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
+  val currentVolume = MutableStateFlow(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
   private val volumeBoostCap by MPVLib.propInt["volume-max"].collectAsState(viewModelScope)
 
-  val subtitleTracks = MPVLib.propNode["track-list"]
-    .map { (it?.toObject<List<TrackNode>>(json)?.filter { it.isSubtitle } ?: persistentListOf()).toImmutableList() }
+  // Parse track-list JSON once off the main thread and share across subtitle and audio consumers.
+  private val allTracks: StateFlow<ImmutableList<TrackNode>> = MPVLib.propNode["track-list"]
+    .map { node ->
+      runCatching { node?.toObject<List<TrackNode>>(json) }.getOrNull()?.toImmutableList() ?: persistentListOf()
+    }
+    .flowOn(Dispatchers.Default)
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
 
-  val audioTracks = MPVLib.propNode["track-list"]
-    .map { (it?.toObject<List<TrackNode>>(json)?.filter { it.isAudio } ?: persistentListOf()).toImmutableList() }
+  val subtitleTracks: StateFlow<ImmutableList<TrackNode>> = allTracks
+    .map { tracks -> tracks.filter { it.isSubtitle }.toImmutableList() }
+    .flowOn(Dispatchers.Default)
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
+
+  val audioTracks: StateFlow<ImmutableList<TrackNode>> = allTracks
+    .map { tracks -> tracks.filter { it.isAudio }.toImmutableList() }
+    .flowOn(Dispatchers.Default)
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
 
   val chapters = MPVLib.propNode["chapter-list"]
-    .map { (it?.toObject<List<ChapterNode>>(json) ?: persistentListOf()).map { it.toSegment() }.toImmutableList() }
+    .map { node ->
+      (runCatching { node?.toObject<List<ChapterNode>>(json) }.getOrNull() ?: emptyList())
+        .map { it.toSegment() }
+        .toImmutableList()
+    }
+    .flowOn(Dispatchers.Default)
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
 
   private val _controlsShown = MutableStateFlow(true)
   val controlsShown = _controlsShown.asStateFlow()
-  private val _seekBarShown = MutableStateFlow(true)
+  private val _seekBarShown = MutableStateFlow(false)
   val seekBarShown = _seekBarShown.asStateFlow()
   private val _areControlsLocked = MutableStateFlow(false)
   val areControlsLocked = _areControlsLocked.asStateFlow()
@@ -117,7 +149,7 @@ class PlayerViewModel(
   val isVolumeSliderShown = MutableStateFlow(false)
   val currentBrightness = MutableStateFlow(
     runCatching {
-      Settings.System.getFloat(activity.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+      Settings.System.getFloat(appContext.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
         .normalize(0f, 255f, 0f, 1f)
     }.getOrElse { 0f },
   )
@@ -149,7 +181,7 @@ class PlayerViewModel(
         delay(1000)
       }
       MPVLib.setPropertyBoolean("pause", true)
-      Toast.makeText(activity, activity.getString(R.string.toast_sleep_timer_ended), Toast.LENGTH_SHORT).show()
+      Toast.makeText(appContext, appContext.getString(R.string.toast_sleep_timer_ended), Toast.LENGTH_SHORT).show()
     }
   }
 
@@ -168,13 +200,13 @@ class PlayerViewModel(
 
   fun addAudio(uri: Uri) {
     val url = uri.toString()
-    val path = if (url.startsWith("content://")) url.toUri().openContentFd(activity) else url
+    val path = if (url.startsWith("content://")) url.toUri().openContentFd(appContext) else url
     MPVLib.command("audio-add", path ?: return, "cached")
   }
 
   fun addSubtitle(uri: Uri) {
     val url = uri.toString()
-    val path = if (url.startsWith("content://")) url.toUri().openContentFd(activity) else url
+    val path = if (url.startsWith("content://")) url.toUri().openContentFd(appContext) else url
     MPVLib.command("sub-add", path ?: return, "cached")
   }
 
@@ -197,12 +229,12 @@ class PlayerViewModel(
   private val showStatusBar = playerPreferences.showSystemStatusBar.get()
   fun showControls() {
     if (sheetShown.value != Sheets.None || panelShown.value != Panels.None) return
-    if (showStatusBar) activity.windowInsetsController.show(WindowInsetsCompat.Type.statusBars())
+    if (showStatusBar) activityRef.get()?.windowInsetsController?.show(WindowInsetsCompat.Type.statusBars())
     _controlsShown.update { true }
   }
 
   fun hideControls() {
-    activity.windowInsetsController.hide(WindowInsetsCompat.Type.statusBars())
+    activityRef.get()?.windowInsetsController?.hide(WindowInsetsCompat.Type.statusBars())
     _controlsShown.update { false }
   }
 
@@ -239,7 +271,8 @@ class PlayerViewModel(
   fun changeBrightnessTo(
     brightness: Float,
   ) {
-    activity.window.attributes = activity.window.attributes.apply {
+    val act = activityRef.get() ?: return
+    act.window.attributes = act.window.attributes.apply {
       screenBrightness = brightness.coerceIn(0f, 1f).also {
         currentBrightness.update { _ -> it }
       }
@@ -250,7 +283,7 @@ class PlayerViewModel(
     isBrightnessSliderShown.update { true }
   }
 
-  val maxVolume = activity.audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+  val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
   fun changeVolumeBy(change: Int) {
     val mpvVolume = MPVLib.getPropertyInt("volume")
     if ((volumeBoostCap ?: audioPreferences.volumeBoostCap.get()) > 0 && currentVolume.value == maxVolume) {
@@ -266,7 +299,7 @@ class PlayerViewModel(
 
   fun changeVolumeTo(volume: Int) {
     val newVolume = volume.coerceIn(0..maxVolume)
-    activity.audioManager.setStreamVolume(
+    audioManager.setStreamVolume(
       AudioManager.STREAM_MUSIC,
       newVolume,
       0,
@@ -286,25 +319,24 @@ class PlayerViewModel(
     isVolumeSliderShown.update { true }
   }
 
+  private fun getDisplayAspectRatio(): Double {
+    val act = activityRef.get() ?: return -1.0
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      val bounds = act.windowManager.currentWindowMetrics.bounds
+      if (bounds.height() > 0) bounds.width() / bounds.height().toDouble() else -1.0
+    } else {
+      val dm = DisplayMetrics()
+      @Suppress("DEPRECATION")
+      act.windowManager.defaultDisplay.getRealMetrics(dm)
+      if (dm.heightPixels > 0) dm.widthPixels / dm.heightPixels.toDouble() else -1.0
+    }
+  }
+
   fun changeVideoAspect(aspect: VideoAspect) {
-    var ratio = -1.0
-    var pan = 1.0
-    when (aspect) {
-      VideoAspect.Crop -> {
-        pan = 1.0
-      }
-
-      VideoAspect.Fit -> {
-        pan = 0.0
-        MPVLib.setPropertyDouble("panscan", 0.0)
-      }
-
-      VideoAspect.Stretch -> {
-        val dm = DisplayMetrics()
-        activity.windowManager.defaultDisplay.getRealMetrics(dm)
-        ratio = dm.widthPixels / dm.heightPixels.toDouble()
-        pan = 0.0
-      }
+    val (pan, ratio) = when (aspect) {
+      VideoAspect.Crop -> 1.0 to -1.0
+      VideoAspect.Fit -> 0.0 to -1.0
+      VideoAspect.Stretch -> 0.0 to getDisplayAspectRatio()
     }
     MPVLib.setPropertyDouble("panscan", pan)
     MPVLib.setPropertyDouble("video-aspect-override", ratio)
@@ -313,7 +345,8 @@ class PlayerViewModel(
   }
 
   fun cycleScreenRotations() {
-    activity.requestedOrientation = when (activity.requestedOrientation) {
+    val act = activityRef.get() ?: return
+    act.requestedOrientation = when (act.requestedOrientation) {
       ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
       ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE,
       ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
@@ -373,17 +406,19 @@ class PlayerViewModel(
       }
 
       "seek_to_with_text" -> {
-        val (seekValue, text) = data.split("|", limit = 2)
-        seekToWithText(seekValue.toInt(), text)
+        val parts = data.split("|", limit = 2)
+        val seekValue = parts.getOrNull(0)?.toIntOrNull()
+        if (seekValue != null) seekToWithText(seekValue, parts.getOrNull(1))
       }
 
       "seek_by_with_text" -> {
-        val (seekValue, text) = data.split("|", limit = 2)
-        seekByWithText(seekValue.toInt(), text)
+        val parts = data.split("|", limit = 2)
+        val seekValue = parts.getOrNull(0)?.toIntOrNull()
+        if (seekValue != null) seekByWithText(seekValue, parts.getOrNull(1))
       }
 
-      "seek_by" -> seekByWithText(data.toInt(), null)
-      "seek_to" -> seekToWithText(data.toInt(), null)
+      "seek_by" -> data.toIntOrNull()?.let { seekByWithText(it, null) }
+      "seek_to" -> data.toIntOrNull()?.let { seekToWithText(it, null) }
       "toggle_button" -> {
         fun showButton() {
           if (_primaryButton.value == null) {
@@ -410,7 +445,6 @@ class PlayerViewModel(
     MPVLib.setPropertyString(property, "")
   }
 
-  private val inputMethodManager = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
   private fun forceShowSoftwareKeyboard() {
     inputMethodManager.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
   }
@@ -533,6 +567,7 @@ fun CustomButtonEntity.executeLongClick() {
 
 fun <T> Flow<T>.collectAsState(scope: CoroutineScope, initialValue: T? = null) =
   object : ReadOnlyProperty<Any?, T?> {
+    @Volatile
     private var value: T? = initialValue
     init { scope.launch { collect { value = it } } }
     override fun getValue(thisRef: Any?, property: KProperty<*>) = value

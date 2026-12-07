@@ -1,7 +1,6 @@
 package live.mehiz.mpvkt.ui.player.controls
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -27,10 +26,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -40,11 +41,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
 import `is`.xyz.mpv.MPVLib
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import live.mehiz.mpvkt.R
 import live.mehiz.mpvkt.preferences.AudioPreferences
 import live.mehiz.mpvkt.preferences.PlayerPreferences
-import live.mehiz.mpvkt.preferences.preference.collectAsState
 import live.mehiz.mpvkt.presentation.components.LeftSideOvalShape
 import live.mehiz.mpvkt.presentation.components.RightSideOvalShape
 import live.mehiz.mpvkt.ui.player.Panels
@@ -63,38 +64,22 @@ fun GestureHandler(
 ) {
   val playerPreferences = koinInject<PlayerPreferences>()
   val audioPreferences = koinInject<AudioPreferences>()
-  val panelShown by viewModel.panelShown.collectAsState()
-  val allowGesturesInPanels by playerPreferences.allowGesturesInPanels.collectAsState()
-  val paused by MPVLib.propBoolean["pause"].collectAsState()
-  val duration by MPVLib.propInt["duration"].collectAsState()
-  val position by MPVLib.propInt["time-pos"].collectAsState()
-  val playbackSpeed by MPVLib.propFloat["speed"].collectAsState()
-  val controlsShown by viewModel.controlsShown.collectAsState()
   val areControlsLocked by viewModel.areControlsLocked.collectAsState()
-  val seekAmount by viewModel.doubleTapSeekAmount.collectAsState()
-  val isSeekingForwards by viewModel.isSeekingForwards.collectAsState()
   var isDoubleTapSeeking by remember { mutableStateOf(false) }
-  LaunchedEffect(seekAmount) {
-    delay(800)
-    isDoubleTapSeeking = false
-    viewModel.updateSeekAmount(0)
-    viewModel.updateSeekText(null)
-    delay(100)
-    viewModel.hideSeekBar()
-  }
-  val multipleSpeedGesture by playerPreferences.holdForMultipleSpeed.collectAsState()
-  val brightnessGesture = playerPreferences.brightnessGesture.get()
-  val volumeGesture by playerPreferences.volumeGesture.collectAsState()
-  val swapVolumeAndBrightness by playerPreferences.swapVolumeAndBrightness.collectAsState()
-  val seekGesture by playerPreferences.horizontalSeekGesture.collectAsState()
-  val preciseSeeking by playerPreferences.preciseSeeking.collectAsState()
-  val showSeekbarWhenSeeking by playerPreferences.showSeekBarWhenSeeking.collectAsState()
   var isLongPressing by remember { mutableStateOf(false) }
-  val currentVolume by viewModel.currentVolume.collectAsState()
-  val currentMPVVolume by MPVLib.propInt["volume"].collectAsState()
-  val currentBrightness by viewModel.currentBrightness.collectAsState()
-  val volumeBoostingCap = audioPreferences.volumeBoostCap.get()
   val haptics = LocalHapticFeedback.current
+
+  // Isolated effect so GestureHandler never recomposes on playback ticks or seek updates.
+  DoubleTapSeekResetEffect(
+    seekAmountFlow = viewModel.doubleTapSeekAmount,
+    onReset = {
+      isDoubleTapSeeking = false
+      viewModel.updateSeekAmount(0)
+      viewModel.updateSeekText(null)
+    },
+    onHideSeekBar = viewModel::hideSeekBar,
+  )
+
   Box(
     modifier = modifier
       .fillMaxSize()
@@ -103,16 +88,16 @@ fun GestureHandler(
         var originalSpeed = MPVLib.getPropertyFloat("speed") ?: 1f
         detectTapGestures(
           onTap = {
-            if (controlsShown) viewModel.hideControls() else viewModel.showControls()
+            if (viewModel.controlsShown.value) viewModel.hideControls() else viewModel.showControls()
           },
           onDoubleTap = {
-            if (areControlsLocked || isDoubleTapSeeking) return@detectTapGestures
+            if (viewModel.areControlsLocked.value || isDoubleTapSeeking) return@detectTapGestures
             if (it.x > size.width * 3 / 5) {
-              if (!isSeekingForwards) viewModel.updateSeekAmount(0)
+              if (!viewModel.isSeekingForwards.value) viewModel.updateSeekAmount(0)
               viewModel.handleRightDoubleTap()
               isDoubleTapSeeking = true
             } else if (it.x < size.width * 2 / 5) {
-              if (isSeekingForwards) viewModel.updateSeekAmount(0)
+              if (viewModel.isSeekingForwards.value) viewModel.updateSeekAmount(0)
               viewModel.handleLeftDoubleTap()
               isDoubleTapSeeking = true
             } else {
@@ -120,15 +105,15 @@ fun GestureHandler(
             }
           },
           onPress = {
-            if (panelShown != Panels.None && !allowGesturesInPanels) {
+            if (viewModel.panelShown.value != Panels.None && !playerPreferences.allowGesturesInPanels.get()) {
               viewModel.panelShown.update { Panels.None }
             }
-            if (!areControlsLocked && isDoubleTapSeeking && seekAmount != 0) {
+            if (!viewModel.areControlsLocked.value && isDoubleTapSeeking && viewModel.doubleTapSeekAmount.value != 0) {
               if (it.x > size.width * 3 / 5) {
-                if (!isSeekingForwards) viewModel.updateSeekAmount(0)
+                if (!viewModel.isSeekingForwards.value) viewModel.updateSeekAmount(0)
                 viewModel.handleRightDoubleTap()
               } else if (it.x < size.width * 2 / 5) {
-                if (isSeekingForwards) viewModel.updateSeekAmount(0)
+                if (viewModel.isSeekingForwards.value) viewModel.updateSeekAmount(0)
                 viewModel.handleLeftDoubleTap()
               } else {
                 viewModel.handleCenterDoubleTap()
@@ -149,9 +134,10 @@ fun GestureHandler(
             interactionSource.emit(PressInteraction.Release(press))
           },
           onLongPress = {
-            if (multipleSpeedGesture == 0f || areControlsLocked) return@detectTapGestures
-            if (!isLongPressing && paused == false) {
-              originalSpeed = playbackSpeed ?: return@detectTapGestures
+            val multipleSpeedGesture = playerPreferences.holdForMultipleSpeed.get()
+            if (multipleSpeedGesture == 0f || viewModel.areControlsLocked.value) return@detectTapGestures
+            if (!isLongPressing && viewModel.paused == false) {
+              originalSpeed = MPVLib.getPropertyFloat("speed") ?: return@detectTapGestures
               haptics.performHapticFeedback(HapticFeedbackType.LongPress)
               isLongPressing = true
               MPVLib.setPropertyFloat("speed", multipleSpeedGesture)
@@ -161,15 +147,15 @@ fun GestureHandler(
         )
       }
       .pointerInput(areControlsLocked) {
-        if (!seekGesture || areControlsLocked) return@pointerInput
-        var startingPosition = position ?: 0
+        if (!playerPreferences.horizontalSeekGesture.get() || areControlsLocked) return@pointerInput
+        var startingPosition = viewModel.pos ?: 0
         var startingX = 0f
         var wasPlayerAlreadyPause = false
         detectHorizontalDragGestures(
           onDragStart = {
-            startingPosition = position ?: 0
+            startingPosition = viewModel.pos ?: 0
             startingX = it.x
-            wasPlayerAlreadyPause = paused ?: false
+            wasPlayerAlreadyPause = viewModel.paused ?: false
             viewModel.pause()
           },
           onDragEnd = {
@@ -178,8 +164,12 @@ fun GestureHandler(
             if (!wasPlayerAlreadyPause) viewModel.unpause()
           },
         ) { change, dragAmount ->
-          if ((position ?: 0) <= 0f && dragAmount < 0) return@detectHorizontalDragGestures
-          if ((position ?: 0) >= (duration ?: 0) && dragAmount > 0) return@detectHorizontalDragGestures
+          val pos = viewModel.pos ?: 0
+          val dur = viewModel.duration ?: 0
+          if (pos <= 0 && dragAmount < 0) return@detectHorizontalDragGestures
+          if (pos >= dur && dragAmount > 0) return@detectHorizontalDragGestures
+          val preciseSeeking = playerPreferences.preciseSeeking.get()
+          val showSeekbarWhenSeeking = playerPreferences.showSeekBarWhenSeeking.get()
           calculateNewHorizontalGestureValue(
             startingPosition,
             startingX,
@@ -190,7 +180,7 @@ fun GestureHandler(
               Pair(
                 startingPosition,
                 (it - startingPosition)
-                  .coerceIn(0 - startingPosition, ((duration ?: 0) - startingPosition)),
+                  .coerceIn(0 - startingPosition, (dur - startingPosition)),
               )
             }
             viewModel.seekTo(it, preciseSeeking)
@@ -200,38 +190,46 @@ fun GestureHandler(
         }
       }
       .pointerInput(areControlsLocked) {
+        val brightnessGesture = playerPreferences.brightnessGesture.get()
+        val volumeGesture = playerPreferences.volumeGesture.get()
         if ((!brightnessGesture && !volumeGesture) || areControlsLocked) return@pointerInput
         var startingY = 0f
         var mpvVolumeStartingY = 0f
-        var originalVolume = currentVolume
-        var originalMPVVolume = currentMPVVolume
-        var originalBrightness = currentBrightness
+        var originalVolume = viewModel.currentVolume.value
+        var originalMPVVolume = MPVLib.getPropertyInt("volume")
+        var originalBrightness = viewModel.currentBrightness.value
         val brightnessGestureSens = 0.001f
         val volumeGestureSens = 0.03f
         val mpvVolumeGestureSens = 0.02f
+        val volumeBoostingCap = audioPreferences.volumeBoostCap.get()
         val isIncreasingVolumeBoost: (Float) -> Boolean = {
-          volumeBoostingCap > 0 && currentVolume == viewModel.maxVolume &&
-            (currentMPVVolume ?: 100) - 100 < volumeBoostingCap && it < 0
+          val curVol = viewModel.currentVolume.value
+          val curMpvVol = MPVLib.getPropertyInt("volume") ?: 100
+          volumeBoostingCap > 0 && curVol == viewModel.maxVolume &&
+            curMpvVol - 100 < volumeBoostingCap && it < 0
         }
         val isDecreasingVolumeBoost: (Float) -> Boolean = {
-          volumeBoostingCap > 0 && currentVolume == viewModel.maxVolume &&
-            (currentMPVVolume ?: 100) - 100 in 1..volumeBoostingCap && it > 0
+          val curVol = viewModel.currentVolume.value
+          val curMpvVol = MPVLib.getPropertyInt("volume") ?: 100
+          volumeBoostingCap > 0 && curVol == viewModel.maxVolume &&
+            curMpvVol - 100 in 1..volumeBoostingCap && it > 0
         }
         detectVerticalDragGestures(
           onDragEnd = { startingY = 0f },
           onDragStart = {
             startingY = 0f
             mpvVolumeStartingY = 0f
-            originalVolume = currentVolume
-            originalMPVVolume = currentMPVVolume
-            originalBrightness = currentBrightness
+            originalVolume = viewModel.currentVolume.value
+            originalMPVVolume = MPVLib.getPropertyInt("volume")
+            originalBrightness = viewModel.currentBrightness.value
           },
         ) { change, amount ->
+          val swapVolumeAndBrightness = playerPreferences.swapVolumeAndBrightness.get()
           val changeVolume: () -> Unit = {
             if (isIncreasingVolumeBoost(amount) || isDecreasingVolumeBoost(amount)) {
               if (mpvVolumeStartingY == 0f) {
                 startingY = 0f
-                originalVolume = currentVolume
+                originalVolume = viewModel.currentVolume.value
                 mpvVolumeStartingY = change.position.y
               }
               viewModel.changeMPVVolumeTo(
@@ -246,7 +244,7 @@ fun GestureHandler(
             } else {
               if (startingY == 0f) {
                 mpvVolumeStartingY = 0f
-                originalMPVVolume = currentMPVVolume
+                originalMPVVolume = MPVLib.getPropertyInt("volume")
                 startingY = change.position.y
               }
               viewModel.changeVolumeTo(
@@ -272,13 +270,30 @@ fun GestureHandler(
             }
 
             brightnessGesture -> changeBrightness()
-            // it's not always true, AS is drunk
             volumeGesture -> changeVolume()
             else -> {}
           }
         }
       },
   )
+}
+
+@Composable
+private fun DoubleTapSeekResetEffect(
+  seekAmountFlow: StateFlow<Int>,
+  onReset: () -> Unit,
+  onHideSeekBar: () -> Unit,
+) {
+  val seekAmount by seekAmountFlow.collectAsState()
+  val latestOnReset by rememberUpdatedState(onReset)
+  val latestOnHideSeekBar by rememberUpdatedState(onHideSeekBar)
+  LaunchedEffect(seekAmount) {
+    if (seekAmount == 0) return@LaunchedEffect
+    delay(800)
+    latestOnReset()
+    delay(100)
+    latestOnHideSeekBar()
+  }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -292,7 +307,7 @@ fun DoubleTapToSeekOvals(
   interactionSource: MutableInteractionSource,
   modifier: Modifier = Modifier,
 ) {
-  val alpha by animateFloatAsState(if (amount == 0) 0f else 0.2f, label = "double_tap_animation_alpha")
+  val alphaState = animateFloatAsState(if (amount == 0) 0f else 0.2f, label = "double_tap_animation_alpha")
   Box(
     modifier = modifier.fillMaxSize(),
     contentAlignment = if (amount > 0) Alignment.CenterEnd else Alignment.CenterStart,
@@ -312,7 +327,7 @@ fun DoubleTapToSeekOvals(
               modifier = Modifier
                 .fillMaxSize()
                 .clip(if (amount > 0) RightSideOvalShape else LeftSideOvalShape)
-                .background(Color.White.copy(alpha))
+                .drawBehind { drawRect(Color.White, alpha = alphaState.value) }
                 .indication(interactionSource, ripple()),
             )
           }

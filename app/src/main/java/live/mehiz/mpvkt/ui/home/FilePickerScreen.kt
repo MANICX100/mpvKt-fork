@@ -7,12 +7,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -37,9 +35,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -50,6 +50,9 @@ import androidx.core.net.toUri
 import com.github.k1rakishou.fsaf.FileManager
 import com.github.k1rakishou.fsaf.file.AbstractFile
 import `is`.xyz.mpv.Utils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import live.mehiz.mpvkt.R
 import live.mehiz.mpvkt.preferences.SubtitlesPreferences
@@ -70,6 +73,33 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
 
+private data class FilePickerItem(
+  val file: AbstractFile,
+  val name: String,
+  val isDirectory: Boolean,
+  val lastModified: Long?,
+  val length: Long?,
+  val itemCount: Int?,
+  val fullPath: String,
+)
+
+private val SUBTITLE_EXTENSIONS = setOf("srt", "ass", "ssa", "vtt", "sub")
+
+private val FILE_DATE_FORMATTER: DateTimeFormatter? by lazy {
+  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    DateTimeFormatter.ofPattern("dd/MM/yyyy - HH:mm:ss")
+  } else {
+    null
+  }
+}
+
+private fun formatFileTimestamp(lastModified: Long?): String {
+  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || lastModified == null) return ""
+  return FILE_DATE_FORMATTER?.let { formatter ->
+    Instant.ofEpochMilli(lastModified).atZone(ZoneId.systemDefault()).format(formatter)
+  }.orEmpty()
+}
+
 @Serializable
 data class FilePickerScreen(val uri: String) : Screen {
 
@@ -80,6 +110,8 @@ data class FilePickerScreen(val uri: String) : Screen {
     val fileManager = koinInject<FileManager>()
     val context = LocalContext.current
     val subtitlesPreferences = koinInject<SubtitlesPreferences>()
+    val scope = rememberCoroutineScope()
+    val directory = remember(uri) { fileManager.fromUri(uri.toUri()) }
     Scaffold(
       topBar = {
         TopAppBar(
@@ -96,38 +128,40 @@ data class FilePickerScreen(val uri: String) : Screen {
         )
       },
     ) { paddingValues ->
-      FilePicker(
-        directory = fileManager.fromUri(uri.toUri())!!,
-        onNavigate = { newFile ->
-          if (fileManager.isFile(newFile)) {
-            if (subtitlesPreferences.autoLoadExternal.get()) {
-              val videoNameWithoutExt = fileManager.getName(newFile).substringBeforeLast(".")
-              val parentDir = fileManager.fromUri(uri.toUri())!!
-              val subtitleExtensions = setOf("srt", "ass", "ssa", "vtt", "sub")
-              val subtitlePaths = fileManager.listFiles(parentDir).filter { potentialSubFile ->
-                if (fileManager.isDirectory(potentialSubFile)) {
-                  false
-                } else {
-                  val subFileName = fileManager.getName(potentialSubFile)
-                  val subFileNameWithoutExt = subFileName.substringBeforeLast('.')
-                  val subFileExt = subFileName.substringAfterLast('.').lowercase()
-                  // Matching rule: File names have the same prefix and the extension is a subtitle format
-                  subFileNameWithoutExt.startsWith(videoNameWithoutExt) && subFileExt in subtitleExtensions
+      if (directory != null) {
+        FilePicker(
+          directory = directory,
+          onNavigate = { newFile ->
+            if (fileManager.isFile(newFile)) {
+              if (subtitlesPreferences.autoLoadExternal.get()) {
+                scope.launch {
+                  val subtitlePaths = withContext(Dispatchers.IO) {
+                    val videoNameWithoutExt = fileManager.getName(newFile).substringBeforeLast(".")
+                    fileManager.listFiles(directory).filter { potentialSubFile ->
+                      if (fileManager.isDirectory(potentialSubFile)) {
+                        false
+                      } else {
+                        val subFileName = fileManager.getName(potentialSubFile)
+                        val subFileNameWithoutExt = subFileName.substringBeforeLast('.')
+                        val subFileExt = subFileName.substringAfterLast('.').lowercase()
+                        subFileNameWithoutExt.startsWith(videoNameWithoutExt) && subFileExt in SUBTITLE_EXTENSIONS
+                      }
+                    }.map { it.getFullPath() }
+                  }
+                  playFileWithSubtitles(newFile.getFullPath(), subtitlePaths, context)
                 }
-              }.map { it.getFullPath() }
-
-              playFileWithSubtitles(newFile.getFullPath(), subtitlePaths, context)
-            } else {
-              HomeScreen.playFile(newFile.getFullPath(), context)
+              } else {
+                HomeScreen.playFile(newFile.getFullPath(), context)
+              }
+              return@FilePicker
             }
-            return@FilePicker
-          }
-          backstack.add(FilePickerScreen(newFile.getFullPath()))
-        },
-        modifier = Modifier
-          .fillMaxSize()
-          .padding(paddingValues),
-      )
+            backstack.add(FilePickerScreen(newFile.getFullPath()))
+          },
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(paddingValues),
+        )
+      }
     }
   }
 
@@ -139,13 +173,34 @@ data class FilePickerScreen(val uri: String) : Screen {
   ) {
     val navigator = LocalBackStack.current
     val fileManager = koinInject<FileManager>()
-    val fileList = fileManager.listFiles(directory).filterNot {
-      !Utils.MEDIA_EXTENSIONS.contains(fileManager.getName(it).substringAfterLast('.')) &&
-        fileManager.isFile(it) || fileManager.getName(it).startsWith('.')
-    }.sortedWith(FilesComparator(fileManager))
+    var fileList by remember(directory) { mutableStateOf<List<FilePickerItem>>(emptyList()) }
+
+    LaunchedEffect(directory) {
+      fileList = withContext(Dispatchers.IO) {
+        fileManager.listFiles(directory)
+          .filterNot {
+            val name = fileManager.getName(it)
+            !Utils.MEDIA_EXTENSIONS.contains(name.substringAfterLast('.')) &&
+              fileManager.isFile(it) || name.startsWith('.')
+          }
+          .sortedWith(FilesComparator(fileManager))
+          .map { file ->
+            val isDir = fileManager.isDirectory(file)
+            FilePickerItem(
+              file = file,
+              name = fileManager.getName(file),
+              isDirectory = isDir,
+              lastModified = fileManager.lastModified(file),
+              length = if (!isDir) fileManager.getLength(file) else null,
+              itemCount = if (isDir) fileManager.listFiles(file).size else null,
+              fullPath = file.getFullPath(),
+            )
+          }
+      }
+    }
 
     LazyColumn(modifier) {
-      item {
+      item(key = "..") {
         FileListing(
           name = "..",
           isDirectory = true,
@@ -155,12 +210,12 @@ data class FilePickerScreen(val uri: String) : Screen {
           modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow),
         )
       }
-      itemsIndexed(fileList, key = { _, file -> fileManager.getName(file) }) { index, file ->
+      itemsIndexed(fileList, key = { _, item -> item.fullPath }) { index, item ->
         FileListing(
-          name = fileManager.getName(file),
-          isDirectory = fileManager.isDirectory(file),
-          lastModified = fileManager.lastModified(file),
-          length = if (fileManager.isFile(file)) fileManager.getLength(file) else null,
+          name = item.name,
+          isDirectory = item.isDirectory,
+          lastModified = item.lastModified,
+          length = item.length,
           modifier = Modifier.background(
             if (index % 2 == 1) {
               MaterialTheme.colorScheme.surfaceContainerLow
@@ -168,9 +223,9 @@ data class FilePickerScreen(val uri: String) : Screen {
               MaterialTheme.colorScheme.surfaceContainerHigh
             },
           ),
-          items = if (fileManager.isDirectory(file)) fileManager.listFiles(file).size else null,
-          onClick = { onNavigate(file) },
-          filePath = file.getFullPath(),
+          items = item.itemCount,
+          onClick = { onNavigate(item.file) },
+          filePath = item.fullPath,
         )
       }
     }
@@ -187,22 +242,16 @@ data class FilePickerScreen(val uri: String) : Screen {
     items: Int? = null,
     filePath: String? = null,
   ) {
-    var size: String? by remember { mutableStateOf(null) }
-    var time: String? by remember { mutableStateOf(null) }
-    var thumbnail by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     val context = LocalContext.current
-    LaunchedEffect(Unit) {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        lastModified?.let {
-          time = Instant.ofEpochMilli(lastModified).atZone(ZoneId.systemDefault())
-            .format(DateTimeFormatter.ofPattern("dd/MM/yyyy - HH:mm:ss"))
-        }
-      }
-      if (isDirectory) return@LaunchedEffect
-      length?.let { size = it.asHumanReadableByteCountBin() }
-      // Pre-load video thumbnail for instant display
-      if (filePath != null && VideoThumbnailLoader.isVideoExtension(name.substringAfterLast('.'))) {
-        thumbnail = VideoThumbnailLoader.loadThumbnail(context, filePath)
+    val size = remember(isDirectory, length) {
+      if (!isDirectory) length?.asHumanReadableByteCountBin() else null
+    }
+    val time = remember(lastModified) { formatFileTimestamp(lastModified) }
+    var thumbnail by remember(filePath) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(filePath) {
+      if (!isDirectory && filePath != null && VideoThumbnailLoader.isVideoExtension(name.substringAfterLast('.'))) {
+        thumbnail = VideoThumbnailLoader.loadThumbnail(context, filePath)?.asImageBitmap()
       }
     }
     Row(
@@ -214,51 +263,80 @@ data class FilePickerScreen(val uri: String) : Screen {
       horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.smaller),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      if (thumbnail != null) {
-        Image(
-          bitmap = thumbnail!!.asImageBitmap(),
-          contentDescription = null,
-          modifier = Modifier.size(40.dp),
-        )
-      } else {
-        Icon(
-          imageVector = fileIcon(isDirectory = isDirectory, fileExtension = name.substringAfterLast('.')),
-          contentDescription = null,
-          modifier = Modifier.size(40.dp),
-        )
-      }
+      FileThumbnailOrIcon(
+        thumbnail = thumbnail,
+        isDirectory = isDirectory,
+        fileExtension = name.substringAfterLast('.'),
+      )
       Column {
         Text(
           text = name,
           color = MaterialTheme.colorScheme.onSurface,
           style = MaterialTheme.typography.bodyLarge,
         )
-        if (isDirectory && lastModified == null) return@Column
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          Text(
-            text = time ?: "",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodyMedium,
+        if (!isDirectory || lastModified != null) {
+          FileMetadataRow(
+            time = time,
+            isDirectory = isDirectory,
+            size = size,
+            items = items,
           )
-          if (size != null || items != null) {
-            Text(
-              text = if (isDirectory) {
-                pluralStringResource(
-                  id = R.plurals.plural_items,
-                  count = items!!,
-                  items,
-                )
-              } else {
-                size!!
-              },
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              style = MaterialTheme.typography.bodyMedium,
-            )
-          }
         }
+      }
+    }
+  }
+
+  @Composable
+  private fun FileThumbnailOrIcon(
+    thumbnail: ImageBitmap?,
+    isDirectory: Boolean,
+    fileExtension: String,
+  ) {
+    if (thumbnail != null) {
+      Image(
+        bitmap = thumbnail,
+        contentDescription = null,
+        modifier = Modifier.size(40.dp),
+      )
+    } else {
+      Icon(
+        imageVector = fileIcon(isDirectory = isDirectory, fileExtension = fileExtension),
+        contentDescription = null,
+        modifier = Modifier.size(40.dp),
+      )
+    }
+  }
+
+  @Composable
+  private fun FileMetadataRow(
+    time: String,
+    isDirectory: Boolean,
+    size: String?,
+    items: Int?,
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = time,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium,
+      )
+      if (size != null || items != null) {
+        Text(
+          text = if (isDirectory) {
+            pluralStringResource(
+              id = R.plurals.plural_items,
+              count = items ?: 0,
+              items ?: 0,
+            )
+          } else {
+            size.orEmpty()
+          },
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          style = MaterialTheme.typography.bodyMedium,
+        )
       }
     }
   }
@@ -269,7 +347,7 @@ data class FilePickerScreen(val uri: String) : Screen {
     fileExtension: String,
   ): ImageVector {
     if (isDirectory) return Icons.Filled.Folder
-    return when (fileExtension) {
+    return when (fileExtension.lowercase()) {
       in videoExtensions -> Icons.Filled.Movie
       in audioExtensions -> Icons.Filled.Audiotrack
       in imageExtensions -> Icons.Filled.Image

@@ -17,39 +17,45 @@ object ConfigDirs {
 
   private const val SUBDIR = "mpvktfork"
 
+  @Volatile
+  private var cachedBaseDir: File? = null
+
   /**
    * The public base directory: /sdcard/mpv/
    * Created if it doesn't exist.
    * Falls back to app-specific external files dir if public storage not accessible.
    */
   private fun baseDir(context: Context): File {
-    // Try public /sdcard/mpv/ first
-    val publicBase = File(Environment.getExternalStorageDirectory(), "mpv")
-    if (publicBase.exists() && publicBase.canWrite()) {
-      return publicBase
+    cachedBaseDir?.let { cached ->
+      if (cached.exists() && cached.canWrite()) return cached
     }
-    // Try to create it
-    try {
+
+    val appContext = context.applicationContext
+    val resolved = tryPublicBaseDir() ?: run {
+      val parent = appContext.getExternalFilesDir(null) ?: appContext.filesDir
+      File(parent, SUBDIR).apply { if (!exists()) mkdirs() }
+    }
+    cachedBaseDir = resolved
+    return resolved
+  }
+
+  private fun tryPublicBaseDir(): File? {
+    val publicBase = File(Environment.getExternalStorageDirectory(), "mpv")
+    if (publicBase.exists() && publicBase.canWrite()) return publicBase
+    return runCatching {
       if (publicBase.mkdirs() || publicBase.exists()) {
-        // Test if we can actually write to it
         val testFile = File(publicBase, ".mpvkt_test")
         testFile.createNewFile()
         if (testFile.exists()) {
           testFile.delete()
-          return publicBase
+          publicBase
+        } else {
+          null
         }
+      } else {
+        null
       }
-    } catch (e: Exception) {
-      // Fall through to app-specific storage
-    }
-
-    // Fall back to app-specific external storage (always accessible)
-    val externalFilesDir = context.getExternalFilesDir(null)
-      ?: return File(context.filesDir, SUBDIR).also { it.mkdirs() }
-
-    val base = File(externalFilesDir, SUBDIR)
-    if (!base.exists()) base.mkdirs()
-    return base
+    }.getOrNull()
   }
 
   /**
@@ -80,6 +86,15 @@ object ConfigDirs {
   }
 
   /**
+   * Fast app-internal cache directory for compiled GPU shaders (avoids FUSE overhead).
+   */
+  fun shaderCacheDir(context: Context): File {
+    val dir = File(context.applicationContext.cacheDir, "mpv_shaders")
+    if (!dir.exists()) dir.mkdirs()
+    return dir
+  }
+
+  /**
    * Returns the full path string for the config directory.
    */
   fun configPath(context: Context): String = configDir(context).path
@@ -93,4 +108,9 @@ object ConfigDirs {
    * Returns the full path string for the cache directory.
    */
   fun cachePath(context: Context): String = cacheDir(context).path
+
+  /**
+   * Returns the full path string for the internal GPU shader cache directory.
+   */
+  fun shaderCachePath(context: Context): String = shaderCacheDir(context).path
 }

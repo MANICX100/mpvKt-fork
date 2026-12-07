@@ -1,6 +1,5 @@
 package live.mehiz.mpvkt.ui.player.controls
 
-import android.content.Intent
 import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -75,7 +74,7 @@ fun PlayerSheets(
       )
       if (showSubtitleFilePicker) {
         BasicFilePicker(
-          onFileSelected = { uri ->
+          onSelectFile = { uri ->
             showSubtitleFilePicker = false
             onAddSubtitle(uri)
           },
@@ -94,7 +93,7 @@ fun PlayerSheets(
       )
       if (showAudioFilePicker) {
         BasicFilePicker(
-          onFileSelected = { uri ->
+          onSelectFile = { uri ->
             showAudioFilePicker = false
             onAddAudio(uri)
           },

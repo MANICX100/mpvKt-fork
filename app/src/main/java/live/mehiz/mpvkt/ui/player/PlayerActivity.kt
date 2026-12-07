@@ -48,6 +48,7 @@ import `is`.xyz.mpv.Utils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import live.mehiz.mpvkt.database.entities.CustomButtonEntity
 import live.mehiz.mpvkt.database.entities.PlaybackStateEntity
 import live.mehiz.mpvkt.databinding.PlayerLayoutBinding
@@ -124,8 +125,12 @@ class PlayerActivity : AppCompatActivity() {
         PlayerControls(
           viewModel = viewModel,
           onBackPress = ::finish,
-          modifier = Modifier.onGloballyPositioned {
-            pipRect = it.boundsInWindow().toAndroidRect()
+          modifier = if (isPipSupported) {
+            Modifier.onGloballyPositioned {
+              pipRect = it.boundsInWindow().toAndroidRect()
+            }
+          } else {
+            Modifier
           },
         )
       }
@@ -143,10 +148,24 @@ class PlayerActivity : AppCompatActivity() {
       AudioManagerCompat.abandonAudioFocusRequest(audioManager, it)
     }
     audioFocusRequest = null
-    mediaSession?.release()
+    restoreAudioFocus = {}
+    mediaSession?.let {
+      it.isActive = false
+      it.release()
+    }
+    mediaSession = null
     if (noisyReceiver.initialized) {
-      unregisterReceiver(noisyReceiver)
+      runCatching { unregisterReceiver(noisyReceiver) }
       noisyReceiver.initialized = false
+    }
+    pipReceiver?.let {
+      runCatching { unregisterReceiver(it) }
+      pipReceiver = null
+    }
+    if (serviceBound) {
+      runCatching { unbindService(serviceConnection) }
+      serviceBound = false
+      mediaPlaybackService = null
     }
 
     player.isExiting = true
@@ -154,7 +173,8 @@ class PlayerActivity : AppCompatActivity() {
       MPVLib.command("stop")
     }
     MPVLib.removeObserver(playerObserver)
-    MPVLib.destroy()
+    // Call player.destroy() instead of MPVLib.destroy() so BaseMPVView removes its SurfaceHolder.Callback
+    player.destroy()
 
     super.onDestroy()
   }
@@ -182,8 +202,9 @@ class PlayerActivity : AppCompatActivity() {
     } else {
       viewModel.pause()
       if (serviceBound) {
-        unbindService(serviceConnection)
+        runCatching { unbindService(serviceConnection) }
         serviceBound = false
+        mediaPlaybackService = null
       }
     }
     window.attributes.screenBrightness.let {
@@ -255,25 +276,7 @@ class PlayerActivity : AppCompatActivity() {
     } catch (e: Exception) {
       Log.e(TAG, "Failed to copy MPV assets: ${e.message}")
     }
-    // Copy assets from app-internal filesDir to the public config directory
-    // so MPV (initialized with the public dir) can find cacert.pem etc.
-    try {
-      val publicConfigDir = ConfigDirs.configDir(this@PlayerActivity)
-      val internalFilesDir = filesDir
-      internalFilesDir.listFiles()?.forEach { file ->
-        val dest = File(publicConfigDir, file.name)
-        dest.parentFile?.mkdirs()
-        if (!dest.exists() || dest.length() != file.length()) {
-          try {
-            file.copyTo(dest, overwrite = true)
-          } catch (e: Exception) {
-            Log.e(TAG, "Failed to copy ${file.name} to config dir: ${e.message}")
-          }
-        }
-      }
-    } catch (e: Exception) {
-      Log.e(TAG, "Failed to copy assets to public config dir: ${e.message}")
-    }
+    syncInternalAssetsToPublicConfig()
     try {
       copyMPVScripts()
     } catch (e: Exception) {
@@ -291,6 +294,25 @@ class PlayerActivity : AppCompatActivity() {
       } catch (e: Exception) {
         Log.e(TAG, "Failed to copy fonts: ${e.message}")
       }
+    }
+  }
+
+  private fun syncInternalAssetsToPublicConfig() {
+    try {
+      val publicConfigDir = ConfigDirs.configDir(this@PlayerActivity)
+      filesDir.listFiles()?.filter { it.isFile }?.forEach { file ->
+        val dest = File(publicConfigDir, file.name)
+        if (!dest.exists() || dest.length() != file.length()) {
+          runCatching {
+            dest.parentFile?.mkdirs()
+            file.copyTo(dest, overwrite = true)
+          }.onFailure { e ->
+            Log.e(TAG, "Failed to copy ${file.name} to config dir: ${e.message}")
+          }
+        }
+      }
+    } catch (e: Exception) {
+      Log.e(TAG, "Failed to copy assets to public config dir: ${e.message}")
     }
   }
 
@@ -323,39 +345,54 @@ class PlayerActivity : AppCompatActivity() {
 
   private fun copyMPVConfigFiles() {
     val applicationPath = ConfigDirs.configPath(this)
-    try {
-      val mpvConf = fileManager.fromUri(advancedPreferences.mpvConfStorageUri.get().toUri())
-        ?: error("User hasn't set any mpvConfig directory")
-      if (!fileManager.exists(mpvConf)) error("Couldn't access mpv configuration directory")
-      fileManager.copyDirectoryWithContent(mpvConf, fileManager.fromPath(applicationPath), true)
-    } catch (e: Exception) {
-      File("$applicationPath/mpv.conf")
-        .also { if (!it.exists()) it.createNewFile() }
-        .writeText(advancedPreferences.mpvConf.get())
-      File("$applicationPath/input.conf")
-        .also { if (!it.exists()) it.createNewFile() }
-        .writeText(advancedPreferences.inputConf.get())
-      Log.e("PlayerActivity", "Couldn't copy mpv configuration files: ${e.message}")
+    val storageUri = advancedPreferences.mpvConfStorageUri.get()
+    if (storageUri.isNotBlank()) {
+      val copied = runCatching {
+        val mpvConf = fileManager.fromUri(storageUri.toUri())
+          ?: error("Couldn't resolve mpvConfig directory")
+        if (!fileManager.exists(mpvConf)) error("Couldn't access mpv configuration directory")
+        fileManager.copyDirectoryWithContent(mpvConf, fileManager.fromPath(applicationPath), true)
+      }.onFailure { e ->
+        Log.e("PlayerActivity", "Couldn't copy mpv configuration files: ${e.message}")
+      }.isSuccess
+      if (copied) return
+    }
+    // Preserve externally managed/synced mpv.conf & input.conf when in-app preference is empty
+    val prefMpvConf = advancedPreferences.mpvConf.get()
+    val mpvConfFile = File(applicationPath, "mpv.conf")
+    if (prefMpvConf.isNotEmpty() || !mpvConfFile.exists()) {
+      writeIfChanged(mpvConfFile, prefMpvConf)
+    }
+    val prefInputConf = advancedPreferences.inputConf.get()
+    val inputConfFile = File(applicationPath, "input.conf")
+    if (prefInputConf.isNotEmpty() || !inputConfFile.exists()) {
+      writeIfChanged(inputConfFile, prefInputConf)
     }
   }
 
   private fun copyMPVScripts() {
-    val mpvktLua = assets.open("mpvkt.lua")
     val applicationPath = ConfigDirs.configPath(this)
+    val scriptsDir = File(applicationPath, "scripts").apply { mkdirs() }
 
-    val scriptsDir = fileManager.createDir(fileManager.fromPath(applicationPath), "scripts")!!
+    val scriptContent = assets.open("mpvkt.lua").bufferedReader().use { it.readText() }
+    writeIfChanged(File(scriptsDir, "mpvkt.lua"), scriptContent)
+  }
 
-    fileManager.deleteContent(scriptsDir)
-
-    File("$scriptsDir/mpvkt.lua")
-      .also { if (!it.exists()) it.createNewFile() }
-      .writeText(mpvktLua.bufferedReader().readText())
+  private fun writeIfChanged(file: File, content: String) {
+    if (file.exists() && runCatching { file.readText() }.getOrNull() == content) return
+    file.parentFile?.mkdirs()
+    file.writeText(content)
   }
 
   fun setupCustomButtons(buttons: List<CustomButtonEntity>) {
     val applicationPath = ConfigDirs.configPath(this)
+    val scriptsDir = File(applicationPath, "scripts").apply { mkdirs() }
+    val file = File(scriptsDir, "custombuttons.lua")
 
-    val scriptsDir = fileManager.createDir(fileManager.fromPath(applicationPath), "scripts")!!
+    if (buttons.isEmpty()) {
+      if (file.exists()) file.delete()
+      return
+    }
 
     val customButtonsContent = buildString {
       appendLine("local lua_modules = mp.find_config_file('scripts')")
@@ -375,30 +412,29 @@ class PlayerActivity : AppCompatActivity() {
       }
     }
 
-    val file = File("$scriptsDir/custombuttons.lua")
-      .also { if (!it.exists()) it.createNewFile() }
-
-    file.writeText(customButtonsContent)
-
+    writeIfChanged(file, customButtonsContent)
     MPVLib.command("load-script", file.absolutePath)
+  }
+
+  private fun copyDefaultSubfont(cachePath: String) {
+    val subfontFile = File(cachePath, "subfont.ttf")
+    if (subfontFile.exists()) return
+    subfontFile.parentFile?.mkdirs()
+    resources.assets.open("subfont.ttf").use { input ->
+      subfontFile.outputStream().use { output -> input.copyTo(output) }
+    }
   }
 
   private fun copyMPVFonts() {
     try {
       val cachePath = ConfigDirs.cachePath(this)
-      val fontsDir = fileManager.fromUri(subtitlesPreferences.fontsFolder.get().toUri())
-        ?: error("User hasn't set any fonts directory")
-      if (!fileManager.exists(fontsDir)) error("Couldn't access fonts directory")
+      copyDefaultSubfont(cachePath)
 
-      val destDir = fileManager.fromPath("$cachePath")
-      if (!fileManager.exists(destDir)) fileManager.createDir(fileManager.fromPath(cachePath), "fonts")
-
-      if (fileManager.findFile(destDir, "subfont.ttf") == null) {
-        resources.assets.open("subfont.ttf")
-          .copyTo(File("$cachePath/subfont.ttf").outputStream())
+      val fontsFolderUri = subtitlesPreferences.fontsFolder.get()
+      val fontsDir = fontsFolderUri.takeIf { it.isNotBlank() }?.let { fileManager.fromUri(it.toUri()) }
+      if (fontsDir != null && fileManager.exists(fontsDir)) {
+        fileManager.copyDirectoryWithContent(fontsDir, fileManager.fromPath(cachePath), false)
       }
-
-      fileManager.copyDirectoryWithContent(fontsDir, destDir, false)
     } catch (e: Exception) {
       Log.e("PlayerActivity", "Couldn't copy fonts to application directory: ${e.message}")
     }
@@ -449,12 +485,20 @@ class PlayerActivity : AppCompatActivity() {
   private val serviceConnection = object : ServiceConnection {
     override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
       val binder = service as MediaPlaybackService.MediaPlaybackBinder
-      mediaPlaybackService = binder.getService()
+      val boundService = binder.getService()
+      mediaPlaybackService = boundService
       serviceBound = true
 
-      fileName.let { title ->
-        val artist = MPVLib.getPropertyString("metadata/artist") ?: ""
-        mediaPlaybackService?.setMediaInfo(title = title, artist = artist, thumbnail = MPVLib.grabThumbnail(1080))
+      val title = fileName
+      val artist = MPVLib.getPropertyString("metadata/artist") ?: ""
+      boundService.setMediaInfo(title = title, artist = artist, thumbnail = null)
+      lifecycleScope.launch(Dispatchers.IO) {
+        val thumbnail = runCatching { MPVLib.grabThumbnail(512) }.getOrNull()
+        withContext(Dispatchers.Main) {
+          if (serviceBound && mediaPlaybackService === boundService && thumbnail != null) {
+            boundService.setMediaInfo(title = title, artist = artist, thumbnail = thumbnail)
+          }
+        }
       }
     }
 
@@ -471,9 +515,12 @@ class PlayerActivity : AppCompatActivity() {
   }
 
   private fun endBackgroundPlayback() {
+    if (serviceBound) {
+      runCatching { unbindService(serviceConnection) }
+      serviceBound = false
+    }
     stopService(Intent(this, MediaPlaybackService::class.java))
     mediaPlaybackService = null
-    serviceBound = false
   }
 
   private fun setIntentExtras(extras: Bundle?) {
@@ -497,10 +544,17 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     extras.getStringArray("headers")?.let { headers ->
-      if (headers[0].startsWith("User-Agent", true)) MPVLib.setPropertyString("user-agent", headers[1])
-      val headersString = headers.asSequence().drop(2).chunked(2).associate { it[0] to it[1] }
-        .map { "${it.key}: ${it.value.replace(",", "\\,")}" }.joinToString(",")
-      MPVLib.setPropertyString("http-header-fields", headersString)
+      if (headers.size >= 2 && headers[0].startsWith("User-Agent", true)) {
+        MPVLib.setPropertyString("user-agent", headers[1])
+      }
+      val headersString = headers.asSequence().drop(2).chunked(2)
+        .filter { it.size == 2 }
+        .associate { it[0] to it[1] }
+        .map { "${it.key}: ${it.value.replace(",", "\\,")}" }
+        .joinToString(",")
+      if (headersString.isNotEmpty()) {
+        MPVLib.setPropertyString("http-header-fields", headersString)
+      }
     }
   }
 
@@ -510,7 +564,7 @@ class PlayerActivity : AppCompatActivity() {
       Intent.ACTION_VIEW -> intent.data?.resolveUri(this)
       Intent.ACTION_SEND -> {
         if (intent.hasExtra(Intent.EXTRA_STREAM)) {
-          intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)!!.resolveUri(this)
+          intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.resolveUri(this)
         } else {
           intent.getStringExtra(Intent.EXTRA_TEXT)?.let {
             val uri = it.trim().toUri()
@@ -525,13 +579,16 @@ class PlayerActivity : AppCompatActivity() {
 
   private fun getFileName(intent: Intent): String {
     val uri = if (intent.type == "text/plain") {
-      intent.getStringExtra(Intent.EXTRA_TEXT)!!.toUri()
+      intent.getStringExtra(Intent.EXTRA_TEXT)?.toUri()
     } else {
       (intent.data ?: intent.getParcelableExtra(Intent.EXTRA_STREAM))
     }
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && uri != null) {
-      val cursor = contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null)
-      if (cursor?.moveToFirst() == true) return cursor.getString(0).also { cursor.close() }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && uri != null && uri.scheme == "content") {
+      runCatching {
+        contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null)?.use { cursor ->
+          if (cursor.moveToFirst()) return cursor.getString(0)
+        }
+      }
     }
     return uri?.lastPathSegment?.substringAfterLast("/") ?: uri?.path ?: ""
   }
@@ -584,7 +641,11 @@ class PlayerActivity : AppCompatActivity() {
   internal fun onObserverEvent(property: String, value: Double) {
     if (player.isExiting) return
     when (property) {
-      "video-params/aspect" -> if (isPipSupported) createPipParams()
+      "video-params/aspect" -> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isPipSupported) {
+          setPictureInPictureParams(createPipParams())
+        }
+      }
     }
   }
 
@@ -610,28 +671,40 @@ class PlayerActivity : AppCompatActivity() {
   }
 
   private fun saveVideoPlaybackState(mediaTitle: String) {
-    if (mediaTitle.isBlank()) return
+    if (mediaTitle.isBlank() || player.isExiting) return
+    // Snapshot mpv properties synchronously on the main thread before IO dispatch
+    // to prevent races or NPEs if mpv is destroyed concurrently.
+    val savePos = playerPreferences.savePositionOnQuit.get()
+    val pos = viewModel.pos ?: 0
+    val duration = viewModel.duration ?: 0
+    val playbackSpeed = MPVLib.getPropertyDouble("speed") ?: playerPreferences.defaultSpeed.get().toDouble()
+    val sid = player.sid
+    val subDelay = ((MPVLib.getPropertyDouble("sub-delay") ?: 0.0) * 1000).toInt()
+    val subSpeed = MPVLib.getPropertyDouble("sub-speed") ?: 1.0
+    val secondarySid = player.secondarySid
+    val secondarySubDelay = ((MPVLib.getPropertyDouble("secondary-sub-delay") ?: 0.0) * 1000).toInt()
+    val aid = player.aid
+    val audioDelay = ((MPVLib.getPropertyDouble("audio-delay") ?: 0.0) * 1000).toInt()
+
     lifecycleScope.launch(Dispatchers.IO) {
-      val oldState = playbackStateRepository.getVideoDataByTitle(fileName)
+      val oldState = playbackStateRepository.getVideoDataByTitle(mediaTitle)
       Log.d(TAG, "Saving playback state")
       playbackStateRepository.upsert(
         PlaybackStateEntity(
           mediaTitle = mediaTitle,
-          lastPosition = if (playerPreferences.savePositionOnQuit.get()) {
-            val pos = viewModel.pos ?: 0
-            val duration = viewModel.duration ?: 0
+          lastPosition = if (savePos) {
             if (pos < duration - 1) pos else 0
           } else {
             oldState?.lastPosition ?: 0
           },
-          playbackSpeed = MPVLib.getPropertyDouble("speed")!!,
-          sid = player.sid,
-          subDelay = (MPVLib.getPropertyDouble("sub-delay")!! * 1000).toInt(),
-          subSpeed = MPVLib.getPropertyDouble("sub-speed")!!,
-          secondarySid = player.secondarySid,
-          secondarySubDelay = (MPVLib.getPropertyDouble("secondary-sub-delay")!! * 1000).toInt(),
-          aid = player.aid,
-          audioDelay = (MPVLib.getPropertyDouble("audio-delay")!! * 1000).toInt(),
+          playbackSpeed = playbackSpeed,
+          sid = sid,
+          subDelay = subDelay,
+          subSpeed = subSpeed,
+          secondarySid = secondarySid,
+          secondarySubDelay = secondarySubDelay,
+          aid = aid,
+          audioDelay = audioDelay,
         ),
       )
     }
@@ -651,8 +724,8 @@ class PlayerActivity : AppCompatActivity() {
       player.secondarySid = it.secondarySid
       player.aid = it.aid
       MPVLib.setPropertyDouble("sub-delay", subDelay)
-      MPVLib.setPropertyDouble("sub-delay", secondarySubDelay)
-      MPVLib.setPropertyDouble("sub-delay", it.playbackSpeed)
+      MPVLib.setPropertyDouble("secondary-sub-delay", secondarySubDelay)
+      MPVLib.setPropertyDouble("speed", it.playbackSpeed)
       MPVLib.setPropertyDouble("audio-delay", audioDelay)
     }
     if (playerPreferences.savePositionOnQuit.get()) {
@@ -692,11 +765,14 @@ class PlayerActivity : AppCompatActivity() {
     }
     builder.setActions(createPipActions(this, viewModel.paused == true))
     builder.setSourceRectHint(pipRect)
-    MPVLib.getPropertyInt("video-params/h")?.let {
-      val height = it
-      val width = it * player.getVideoOutAspect()!!
-      val rational = Rational(height, width.toInt()).toFloat()
-      if (rational in 0.42..2.38) builder.setAspectRatio(Rational(width.toInt(), height))
+    val height = MPVLib.getPropertyInt("video-params/h") ?: 0
+    val aspect = player.getVideoOutAspect() ?: 0.0
+    if (height > 0 && aspect > 0.0) {
+      val width = (height * aspect).toInt()
+      if (width > 0) {
+        val rational = Rational(height, width).toFloat()
+        if (rational in 0.42..2.38) builder.setAspectRatio(Rational(width, height))
+      }
     }
     return builder.build()
   }
@@ -704,7 +780,7 @@ class PlayerActivity : AppCompatActivity() {
   override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
     if (!isInPictureInPictureMode) {
       pipReceiver?.let {
-        unregisterReceiver(pipReceiver)
+        runCatching { unregisterReceiver(it) }
         pipReceiver = null
       }
       super.onPictureInPictureModeChanged(false, newConfig)
@@ -753,7 +829,7 @@ class PlayerActivity : AppCompatActivity() {
       PlayerOrientation.ReversePortrait -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
       PlayerOrientation.SensorPortrait -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
       PlayerOrientation.Landscape -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-      PlayerOrientation.ReverseLandscape -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+      PlayerOrientation.ReverseLandscape -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
       PlayerOrientation.SensorLandscape -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
   }
@@ -788,7 +864,7 @@ class PlayerActivity : AppCompatActivity() {
   }
 
   override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
-    if (player.onKey(event!!)) return true
+    if (event != null && player.onKey(event)) return true
     return super.onKeyUp(keyCode, event)
   }
 

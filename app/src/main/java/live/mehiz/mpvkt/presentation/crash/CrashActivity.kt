@@ -41,7 +41,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -75,13 +77,13 @@ import java.io.InputStreamReader
 class CrashActivity : ComponentActivity() {
 
   private val clipboardManager by lazy { getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager }
-  private lateinit var logcat: String
+  private var logcat by mutableStateOf("")
   private val appearancePreferences: AppearancePreferences by inject()
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     lifecycle.coroutineScope.launch {
-      logcat = collectLogcat()
+      logcat = withContext(Dispatchers.IO) { collectLogcat() }
     }
     setContent {
       val dark by appearancePreferences.darkMode.collectAsState()
@@ -105,20 +107,20 @@ class CrashActivity : ComponentActivity() {
       logcat: String,
       activity: Activity,
     ) {
-      withContext(NonCancellable) {
+      withContext(NonCancellable + Dispatchers.IO) {
         val file = File(activity.cacheDir, "mpvKt_logs.txt")
-        if (file.exists()) file.delete()
-        file.createNewFile()
-        file.appendText(concatLogs(deviceInfo, exceptionString, logcat))
+        file.writeText(concatLogs(deviceInfo, exceptionString, logcat))
         val uri = FileProvider.getUriForFile(activity, BuildConfig.APPLICATION_ID + ".provider", file)
         val intent = Intent(Intent.ACTION_SEND)
         intent.putExtra(Intent.EXTRA_STREAM, uri)
         intent.clipData = ClipData.newRawUri(null, uri)
         intent.type = "text/plain"
         intent.flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
-        activity.startActivity(
-          Intent.createChooser(intent, activity.getString(R.string.crash_screen_share)),
-        )
+        withContext(Dispatchers.Main) {
+          activity.startActivity(
+            Intent.createChooser(intent, activity.getString(R.string.crash_screen_share)),
+          )
+        }
       }
     }
 
@@ -141,16 +143,20 @@ class CrashActivity : ComponentActivity() {
     }
 
     fun collectLogcat(): String {
-      val process = Runtime.getRuntime()
-      val reader = BufferedReader(InputStreamReader(process.exec("logcat -d").inputStream))
-      val logcat = StringBuilder()
-      // reader.lines() looks much nicer so why not use it on devices that support it?
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-        reader.lines().forEach(logcat::appendLine)
-      } else {
-        reader.readLines().forEach(logcat::appendLine)
+      val process = Runtime.getRuntime().exec(arrayOf("logcat", "-d"))
+      return try {
+        val logcat = StringBuilder()
+        BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
+          var line = reader.readLine()
+          while (line != null) {
+            logcat.appendLine(line)
+            line = reader.readLine()
+          }
+        }
+        logcat.toString()
+      } finally {
+        process.destroy()
       }
-      return logcat.toString()
     }
 
     fun collectDeviceInfo(): String {

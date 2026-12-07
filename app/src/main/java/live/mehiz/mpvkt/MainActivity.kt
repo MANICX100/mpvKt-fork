@@ -22,27 +22,15 @@ import androidx.compose.animation.slideIn
 import androidx.compose.animation.slideOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.rememberNavBackStack
@@ -60,16 +48,34 @@ class MainActivity : ComponentActivity() {
   private val appearancePreferences by inject<AppearancePreferences>()
 
   private val permissionLauncher = registerForActivityResult(
-    ActivityResultContracts.RequestMultiplePermissions()
+    ActivityResultContracts.RequestMultiplePermissions(),
   ) { /* Results are handled implicitly; permissions are optional */ }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    requestPermissionsIfNeeded()
 
+    setContent {
+      val dark by appearancePreferences.darkMode.collectAsState()
+      val isSystemInDarkTheme = isSystemInDarkTheme()
+      LaunchedEffect(dark, isSystemInDarkTheme) {
+        enableEdgeToEdge(
+          SystemBarStyle.auto(
+            lightScrim = Color.White.toArgb(),
+            darkScrim = Color.White.toArgb(),
+          ) { dark == DarkMode.Dark || (dark == DarkMode.System && isSystemInDarkTheme) },
+        )
+      }
+      MpvKtTheme { Surface { Navigator() } }
+    }
+  }
+
+  private fun requestPermissionsIfNeeded() {
     // Request notification permission on Android 13+ (TIRAMISU/API 33+)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       val notifPermission = ContextCompat.checkSelfPermission(
-        this, Manifest.permission.POST_NOTIFICATIONS
+        this,
+        Manifest.permission.POST_NOTIFICATIONS,
       )
       if (notifPermission != PackageManager.PERMISSION_GRANTED) {
         permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
@@ -79,10 +85,12 @@ class MainActivity : ComponentActivity() {
     // Request READ/WRITE_EXTERNAL_STORAGE for Android 10 and below
     if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
       val readPermission = ContextCompat.checkSelfPermission(
-        this, Manifest.permission.READ_EXTERNAL_STORAGE
+        this,
+        Manifest.permission.READ_EXTERNAL_STORAGE,
       )
       val writePermission = ContextCompat.checkSelfPermission(
-        this, Manifest.permission.WRITE_EXTERNAL_STORAGE
+        this,
+        Manifest.permission.WRITE_EXTERNAL_STORAGE,
       )
       if (readPermission != PackageManager.PERMISSION_GRANTED ||
         writePermission != PackageManager.PERMISSION_GRANTED
@@ -91,7 +99,7 @@ class MainActivity : ComponentActivity() {
           arrayOf(
             Manifest.permission.READ_EXTERNAL_STORAGE,
             Manifest.permission.WRITE_EXTERNAL_STORAGE,
-          )
+          ),
         )
       }
     }
@@ -106,24 +114,12 @@ class MainActivity : ComponentActivity() {
           addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY)
         }
         startActivity(intent)
-      } catch (e: Exception) {
+      } catch (_: Exception) {
         val intent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         startActivity(intent)
       }
-    }
-
-    setContent {
-      val dark by appearancePreferences.darkMode.collectAsState()
-      val isSystemInDarkTheme = isSystemInDarkTheme()
-      enableEdgeToEdge(
-        SystemBarStyle.auto(
-          lightScrim = Color.White.toArgb(),
-          darkScrim = Color.White.toArgb(),
-        ) { dark == DarkMode.Dark || (dark == DarkMode.System && isSystemInDarkTheme) },
-      )
-      MpvKtTheme { Surface { Navigator() } }
     }
   }
 
@@ -139,13 +135,13 @@ class MainActivity : ComponentActivity() {
           fadeIn(animationSpec = tween(220)) +
             slideIn(animationSpec = tween(220)) { IntOffset(-it.width / 2, 0) } togetherWith
             fadeOut(animationSpec = tween(220)) +
-              slideOut(animationSpec = tween(220)) { IntOffset(it.width / 2, 0) }
+            slideOut(animationSpec = tween(220)) { IntOffset(it.width / 2, 0) }
         },
         transitionSpec = {
           fadeIn(animationSpec = tween(220)) +
             slideIn(animationSpec = tween(220)) { IntOffset(it.width / 2, 0) } togetherWith
             fadeOut(animationSpec = tween(220)) +
-              slideOut(animationSpec = tween(220)) { IntOffset(-it.width / 2, 0) }
+            slideOut(animationSpec = tween(220)) { IntOffset(-it.width / 2, 0) }
         },
         predictivePopTransitionSpec = {
           (

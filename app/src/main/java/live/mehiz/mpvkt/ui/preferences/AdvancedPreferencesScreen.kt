@@ -1,5 +1,6 @@
 package live.mehiz.mpvkt.ui.preferences
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
@@ -35,7 +36,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.util.fastJoinToString
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import com.github.k1rakishou.fsaf.FileManager
@@ -59,9 +59,7 @@ import me.zhanghai.compose.preference.TextFieldPreference
 import me.zhanghai.compose.preference.TwoTargetIconButtonPreference
 import org.koin.compose.koinInject
 import java.io.File
-import kotlin.io.path.deleteIfExists
-import kotlin.io.path.outputStream
-import kotlin.io.path.readLines
+import live.mehiz.mpvkt.preferences.preference.Preference as MpvPreference
 
 @Serializable
 object AdvancedPreferencesScreen : Screen {
@@ -116,116 +114,33 @@ object AdvancedPreferencesScreen : Screen {
             onIconButtonClick = { preferences.mpvConfStorageUri.delete() },
             iconButtonEnabled = mpvConfStorageLocation.isNotBlank(),
           )
-          var mpvConf by remember { mutableStateOf(preferences.mpvConf.get()) }
-          LaunchedEffect(true) {
-            if (mpvConfStorageLocation.isBlank()) return@LaunchedEffect
-            withContext(Dispatchers.IO) {
-              val tempFile = kotlin.io.path.createTempFile()
-              runCatching {
-                val uri = DocumentFile.fromTreeUri(
-                  context,
-                  mpvConfStorageLocation.toUri(),
-                )!!.findFile("mpv.conf")!!.uri
-                context.contentResolver.openInputStream(uri)?.copyTo(tempFile.outputStream())
-                preferences.mpvConf.set(tempFile.readLines().fastJoinToString("\n"))
-              }
-              tempFile.deleteIfExists()
-            }
-          }
-          TextFieldPreference(
-            value = mpvConf,
-            onValueChange = { mpvConf = it },
-            title = { Text(stringResource(R.string.pref_advanced_mpv_conf)) },
-            textField = { value, onValueChange, onOk ->
-              OutlinedTextField(
-                value = value,
-                onValueChange = onValueChange,
-                maxLines = Int.MAX_VALUE,
-                keyboardActions = KeyboardActions(onDone = { onOk() }),
-              )
-            },
-            textToValue = {
-              preferences.mpvConf.set(it)
-              File(ConfigDirs.configPath(context), "mpv.conf").writeText(it)
-              if (mpvConfStorageLocation.isNotBlank()) {
-                val tree = DocumentFile.fromTreeUri(context, mpvConfStorageLocation.toUri())!!
-                val uri = if (tree.findFile("mpv.conf") == null) {
-                  val conf = tree.createFile("text/plain", "mpv.conf")!!
-                  conf.renameTo("mpv.conf")
-                  conf.uri
-                } else {
-                  tree.findFile("mpv.conf")!!.uri
-                }
-                val out = context.contentResolver.openOutputStream(uri)
-                out!!.write(it.toByteArray())
-                out.flush()
-                out.close()
-              }
-              it
-            },
-            summary = { if (mpvConf.isNotBlank()) Text(mpvConf.lines()[0]) },
+          ConfigFileEditorPreference(
+            title = stringResource(R.string.pref_advanced_mpv_conf),
+            fileName = "mpv.conf",
+            preference = preferences.mpvConf,
+            storageLocation = mpvConfStorageLocation,
           )
-          var inputConf by remember { mutableStateOf(preferences.inputConf.get()) }
-          LaunchedEffect(true) {
-            if (mpvConfStorageLocation.isBlank()) return@LaunchedEffect
-            withContext(Dispatchers.IO) {
-              val tempFile = kotlin.io.path.createTempFile()
-              runCatching {
-                val uri = DocumentFile.fromTreeUri(
-                  context,
-                  mpvConfStorageLocation.toUri(),
-                )!!.findFile("input.conf")!!.uri
-                context.contentResolver.openInputStream(uri)?.copyTo(tempFile.outputStream())
-                preferences.inputConf.set(tempFile.readLines().fastJoinToString("\n"))
-              }
-              tempFile.deleteIfExists()
-            }
-          }
-          TextFieldPreference(
-            value = inputConf,
-            onValueChange = { inputConf = it },
-            title = { Text(stringResource(R.string.pref_advanced_input_conf)) },
-            textField = { value, onValueChange, onOk ->
-              OutlinedTextField(
-                value = value,
-                onValueChange = onValueChange,
-                maxLines = Int.MAX_VALUE,
-                keyboardActions = KeyboardActions(onDone = { onOk() }),
-              )
-            },
-            textToValue = {
-              preferences.inputConf.set(it)
-              File(ConfigDirs.configPath(context), "input.conf").writeText(it)
-              if (mpvConfStorageLocation.isNotBlank()) {
-                val tree = DocumentFile.fromTreeUri(context, mpvConfStorageLocation.toUri())!!
-                val uri = if (tree.findFile("input.conf") == null) {
-                  val conf = tree.createFile("text/plain", "input.conf")!!
-                  conf.renameTo("input.conf")
-                  conf.uri
-                } else {
-                  tree.findFile("input.conf")!!.uri
-                }
-                val out = context.contentResolver.openOutputStream(uri)
-                out!!.write(it.toByteArray())
-                out.flush()
-                out.close()
-              }
-              it
-            },
-            summary = { if (inputConf.isNotBlank()) Text(inputConf.lines()[0]) },
+          ConfigFileEditorPreference(
+            title = stringResource(R.string.pref_advanced_input_conf),
+            fileName = "input.conf",
+            preference = preferences.inputConf,
+            storageLocation = mpvConfStorageLocation,
           )
-          val activity = LocalActivity.current!!
+          val activity = LocalActivity.current
           val clipboard = LocalClipboardManager.current
           Preference(
             title = { Text(stringResource(R.string.pref_advanced_dump_logs_title)) },
             summary = { Text(stringResource(R.string.pref_advanced_dump_logs_summary)) },
             onClick = {
+              val act = activity ?: return@Preference
               scope.launch(Dispatchers.IO) {
                 val deviceInfo = CrashActivity.collectDeviceInfo()
                 val logcat = CrashActivity.collectLogcat()
-
-                clipboard.setText(AnnotatedString(CrashActivity.concatLogs(deviceInfo, null, logcat)))
-                CrashActivity.shareLogs(deviceInfo, null, logcat, activity)
+                val combined = CrashActivity.concatLogs(deviceInfo, null, logcat)
+                withContext(Dispatchers.Main) {
+                  clipboard.setText(AnnotatedString(combined))
+                }
+                CrashActivity.shareLogs(deviceInfo, null, logcat, act)
               }
             },
           )
@@ -247,13 +162,17 @@ object AdvancedPreferencesScreen : Screen {
               stringResource(R.string.pref_advanced_clear_playback_history_confirm_title),
               stringResource(R.string.pref_advanced_clear_playback_history_confirm_subtitle),
               onConfirm = {
-                scope.launch(Dispatchers.IO) { mpvKtDatabase.videoDataDao() }
                 isConfirmDialogShown = false
-                Toast.makeText(
-                  context,
-                  context.getString(R.string.pref_advanced_cleared_playback_history),
-                  Toast.LENGTH_SHORT,
-                ).show()
+                scope.launch(Dispatchers.IO) {
+                  mpvKtDatabase.videoDataDao().clearAllPlaybackStates()
+                  withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                      context,
+                      context.getString(R.string.pref_advanced_cleared_playback_history),
+                      Toast.LENGTH_SHORT,
+                    ).show()
+                  }
+                }
               },
               onCancel = { isConfirmDialogShown = false },
             )
@@ -261,28 +180,115 @@ object AdvancedPreferencesScreen : Screen {
           Preference(
             title = { Text(text = stringResource(id = R.string.pref_advanced_clear_mpv_conf_cache)) },
             onClick = {
-              fileManager.deleteContent(fileManager.fromPath(ConfigDirs.configPath(context)))
-              Toast.makeText(
-                context,
-                context.getString(R.string.pref_advanced_cleared_mpv_conf_cache),
-                Toast.LENGTH_SHORT,
-              ).show()
+              scope.launch(Dispatchers.IO) {
+                fileManager.deleteContent(fileManager.fromPath(ConfigDirs.configPath(context)))
+                withContext(Dispatchers.Main) {
+                  Toast.makeText(
+                    context,
+                    context.getString(R.string.pref_advanced_cleared_mpv_conf_cache),
+                    Toast.LENGTH_SHORT,
+                  ).show()
+                }
+              }
             },
           )
           Preference(
             title = { Text(text = stringResource(id = R.string.pref_advanced_clear_fonts_cache)) },
             onClick = {
-              fileManager.deleteContent(fileManager.fromPath(ConfigDirs.cachePath(context)))
-              Toast.makeText(
-                context,
-                context.getString(R.string.pref_advanced_cleared_fonts_cache),
-                Toast.LENGTH_SHORT,
-              ).show()
+              scope.launch(Dispatchers.IO) {
+                fileManager.deleteContent(fileManager.fromPath(ConfigDirs.cachePath(context)))
+                withContext(Dispatchers.Main) {
+                  Toast.makeText(
+                    context,
+                    context.getString(R.string.pref_advanced_cleared_fonts_cache),
+                    Toast.LENGTH_SHORT,
+                  ).show()
+                }
+              }
             },
           )
         }
       }
     }
+  }
+}
+
+@Composable
+private fun ConfigFileEditorPreference(
+  title: String,
+  fileName: String,
+  preference: MpvPreference<String>,
+  storageLocation: String,
+) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  var content by remember { mutableStateOf(preference.get()) }
+  LaunchedEffect(storageLocation) {
+    if (storageLocation.isBlank()) return@LaunchedEffect
+    val loaded = withContext(Dispatchers.IO) {
+      readConfFromTree(context, storageLocation, fileName)
+    }
+    if (loaded != null) {
+      preference.set(loaded)
+      content = loaded
+    }
+  }
+  TextFieldPreference(
+    value = content,
+    onValueChange = { content = it },
+    title = { Text(title) },
+    textField = { value, onValueChange, onOk ->
+      OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        maxLines = Int.MAX_VALUE,
+        keyboardActions = KeyboardActions(onDone = { onOk() }),
+      )
+    },
+    textToValue = { text ->
+      preference.set(text)
+      scope.launch(Dispatchers.IO) {
+        runCatching {
+          File(ConfigDirs.configPath(context), fileName).writeText(text)
+          if (storageLocation.isNotBlank()) {
+            writeConfToTree(context, storageLocation, fileName, text)
+          }
+        }
+      }
+      text
+    },
+    summary = { if (content.isNotBlank()) Text(content.lines().firstOrNull().orEmpty()) },
+  )
+}
+
+private fun readConfFromTree(
+  context: Context,
+  treeUriString: String,
+  fileName: String,
+): String? = runCatching {
+  val uri = DocumentFile.fromTreeUri(context, treeUriString.toUri())
+    ?.findFile(fileName)?.uri ?: return@runCatching null
+  context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+}.getOrNull()
+
+private fun writeConfToTree(
+  context: Context,
+  treeUriString: String,
+  fileName: String,
+  content: String,
+) {
+  val tree = DocumentFile.fromTreeUri(context, treeUriString.toUri()) ?: return
+  val existing = tree.findFile(fileName)
+  val uri = if (existing == null) {
+    val conf = tree.createFile("text/plain", fileName) ?: return
+    conf.renameTo(fileName)
+    conf.uri
+  } else {
+    existing.uri
+  }
+  context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+    out.write(content.toByteArray())
+    out.flush()
   }
 }
 

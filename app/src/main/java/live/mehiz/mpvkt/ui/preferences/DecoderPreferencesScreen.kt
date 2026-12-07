@@ -26,8 +26,11 @@ import live.mehiz.mpvkt.ui.player.Debanding
 import live.mehiz.mpvkt.ui.utils.LocalBackStack
 import me.zhanghai.compose.preference.ListPreference
 import me.zhanghai.compose.preference.ProvidePreferenceLocals
+import me.zhanghai.compose.preference.SliderPreference
 import me.zhanghai.compose.preference.SwitchPreference
 import org.koin.compose.koinInject
+import java.util.Locale
+import kotlin.math.roundToInt
 
 @Serializable
 object DecoderPreferencesScreen : Screen {
@@ -64,6 +67,29 @@ object DecoderPreferencesScreen : Screen {
               preferences.tryHWDecoding.set(it)
             },
             title = { Text(stringResource(R.string.pref_decoder_try_hw_dec_title)) },
+          )
+          val sharpenFilter by preferences.sharpenFilter.collectAsState()
+          SliderPreference(
+            value = sharpenFilter,
+            onValueChange = { raw ->
+              preferences.sharpenFilter.set((raw * 20f).roundToInt() / 20f)
+            },
+            title = { Text(stringResource(R.string.pref_decoder_sharpen_title)) },
+            valueRange = 0f..2f,
+            valueSteps = 39,
+            summary = {
+              Text(
+                if (sharpenFilter <= 0f) {
+                  stringResource(R.string.generic_disabled)
+                } else {
+                  String.format(Locale.US, "%.2f", sharpenFilter)
+                },
+              )
+            },
+            onSliderValueChange = { raw ->
+              preferences.sharpenFilter.set((raw * 20f).roundToInt() / 20f)
+            },
+            sliderValue = sharpenFilter,
           )
           val debanding by preferences.debanding.collectAsState()
           ListPreference(

@@ -8,6 +8,7 @@ import live.mehiz.mpvkt.di.PreferencesModule
 import live.mehiz.mpvkt.di.ViewModelModule
 import live.mehiz.mpvkt.presentation.crash.CrashActivity
 import live.mehiz.mpvkt.presentation.crash.GlobalExceptionHandler
+import live.mehiz.mpvkt.util.VideoThumbnailLoader
 import org.koin.android.ext.koin.androidContext
 import org.koin.androix.startup.KoinStartup
 import org.koin.core.annotation.KoinExperimentalAPI
@@ -18,6 +19,11 @@ class App : Application(), KoinStartup {
   override fun onCreate() {
     super.onCreate()
     Thread.setDefaultUncaughtExceptionHandler(GlobalExceptionHandler(applicationContext, CrashActivity::class.java))
+  }
+
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    VideoThumbnailLoader.trimMemory(level)
   }
 
   override fun onKoinStartup() = koinConfiguration {

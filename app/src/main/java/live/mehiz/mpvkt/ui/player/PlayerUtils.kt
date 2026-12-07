@@ -9,10 +9,15 @@ import `is`.xyz.mpv.Utils
 import kotlinx.serialization.json.Json
 
 internal fun Uri.openContentFd(context: Context): String? {
-  return context.contentResolver.openFileDescriptor(this, "r")?.detachFd()?.let {
-    Utils.findRealPath(it)?.also { _ ->
-      ParcelFileDescriptor.adoptFd(it).close()
-    } ?: "fd://$it"
+  val fd = context.contentResolver.openFileDescriptor(this, "r")?.detachFd() ?: return null
+  return try {
+    Utils.findRealPath(fd)?.also {
+      ParcelFileDescriptor.adoptFd(fd).close()
+    } ?: "fd://$fd"
+  } catch (e: Exception) {
+    runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
+    Log.e(TAG, "Failed to resolve content FD", e)
+    null
   }
 }
 
@@ -29,7 +34,7 @@ internal fun Uri.resolveUri(context: Context): String? {
   return filepath
 }
 
-internal val videoExtensions = listOf(
+internal val videoExtensions = setOf(
   "264", "265", "3g2", "3ga", "3gp", "3gp2", "3gpp", "3gpp2", "3iv", "amr", "asf",
   "asx", "av1", "avc", "avf", "avi", "bdm", "bdmv", "clpi", "cpi", "divx", "dv", "evo",
   "evob", "f4v", "flc", "fli", "flic", "flv", "gxf", "h264", "h265", "hdmov", "hdv",
@@ -41,7 +46,7 @@ internal val videoExtensions = listOf(
   "wm", "wmv", "wmx", "x264", "x265", "xvid", "y4m", "yuv",
 )
 
-internal val audioExtensions = listOf(
+internal val audioExtensions = setOf(
   "3ga", "3ga2", "a52", "aac", "ac3", "adt", "adts", "aif", "aifc", "aiff", "alac",
   "amr", "ape", "au", "awb", "dsf", "dts", "dts-hd", "dtshd", "eac3", "f4a", "flac",
   "lpcm", "m1a", "m2a", "m4a", "mk3d", "mka", "mlp", "mp+", "mp1", "mp2", "mp3", "mpa",
@@ -50,7 +55,7 @@ internal val audioExtensions = listOf(
   "wvp",
 )
 
-internal val imageExtensions = listOf(
+internal val imageExtensions = setOf(
   "apng", "bmp", "exr", "gif", "j2c", "j2k", "jfif", "jp2", "jpc", "jpe", "jpeg", "jpg",
   "jpg2", "png", "tga", "tif", "tiff", "webp",
 )

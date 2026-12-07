@@ -48,39 +48,37 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPVLib.EventObserver {
   private var mediaArtist = ""
   private var positionMs: Long?
     get() = MPVLib.getPropertyDouble("time-pos")?.times(1000L)?.toLong()
-    set(value) = MPVLib.command("seek", (value!! / 1000f).toString(), "absolute")
+    set(value) {
+      value?.let { MPVLib.command("seek", (it / 1000f).toString(), "absolute") }
+    }
   private val durationMs: Long?
     get() = (MPVLib.getPropertyDouble("duration")?.times(1000L))?.toLong()
+  private val playbackSpeed: Float
+    get() = MPVLib.getPropertyDouble("speed")?.toFloat() ?: 1.0f
   private var paused: Boolean?
     get() = MPVLib.getPropertyBoolean("pause")
     set(value) = MPVLib.command("set", "pause", if (value == true) "yes" else "no")
 
   private lateinit var mediaSession: MediaSessionCompat
-
   private lateinit var audioManager: AudioManager
   private var audioFocusRequest: AudioFocusRequest? = null
   private var audioFocusCallback: AudioManager.OnAudioFocusChangeListener? = null
-
-  init {
-    MPVLib.addObserver(this)
-  }
+  private var mediaThumbnail: Bitmap? = null
 
   @Suppress("EmptyFunctionBlock")
   override fun eventProperty(property: String) {
   }
 
   override fun eventProperty(property: String, value: Long) {
-    when (property) {
-      "duration", "time-pos" -> updatePlaybackState()
+    if (property == "duration" || property == "time-pos") {
+      updatePlaybackState()
     }
   }
 
   override fun eventProperty(property: String, value: Boolean) {
-    when (property) {
-      "pause" -> {
-        updatePlaybackState()
-        updateNotification()
-      }
+    if (property == "pause") {
+      updatePlaybackState()
+      updateNotification()
     }
   }
 
@@ -100,8 +98,10 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPVLib.EventObserver {
     }
   }
 
-  @Suppress("EmptyFunctionBlock")
   override fun eventProperty(property: String, value: Double) {
+    if (property == "duration" || property == "speed") {
+      updatePlaybackState()
+    }
   }
 
   @Suppress("EmptyFunctionBlock")
@@ -111,8 +111,6 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPVLib.EventObserver {
   @Suppress("EmptyFunctionBlock")
   override fun event(eventId: Int) {
   }
-
-  private var mediaThumbnail: Bitmap? = null
 
   inner class MediaPlaybackBinder : Binder() {
     fun getService(): MediaPlaybackService = this@MediaPlaybackService
@@ -128,7 +126,7 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPVLib.EventObserver {
     mapOf(
       "pause" to MPVLib.mpvFormat.MPV_FORMAT_FLAG,
       "duration" to MPVLib.mpvFormat.MPV_FORMAT_DOUBLE,
-      "time-pos" to MPVLib.mpvFormat.MPV_FORMAT_DOUBLE,
+      "speed" to MPVLib.mpvFormat.MPV_FORMAT_DOUBLE,
       "media-title" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
       "metadata/artist" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
     ).onEach {
@@ -174,6 +172,7 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPVLib.EventObserver {
     mediaArtist = artist
 
     updateMediaSessionMetadata()
+    updatePlaybackState()
     updateNotification()
   }
 
@@ -203,6 +202,7 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPVLib.EventObserver {
 
           override fun onSeekTo(pos: Long) {
             positionMs = pos
+            updatePlaybackState()
           }
         },
       )
@@ -212,7 +212,7 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPVLib.EventObserver {
       setPlaybackState(
         PlaybackStateCompat.Builder()
           .setActions(getAvailableActions())
-          .setState(PlaybackStateCompat.STATE_PAUSED, 0, 1.0f)
+          .setState(PlaybackStateCompat.STATE_PAUSED, 0, playbackSpeed)
           .build(),
       )
     }
@@ -278,12 +278,14 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPVLib.EventObserver {
   fun playMedia() {
     if (requestAudioFocus()) {
       paused = false
+      updatePlaybackState()
       updateNotification()
     }
   }
 
   fun pauseMedia() {
     paused = true
+    updatePlaybackState()
     updateNotification()
   }
 
@@ -305,10 +307,12 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPVLib.EventObserver {
 
   private fun seekForward() {
     positionMs = positionMs?.plus(gesturePreferences.doubleTapToSeekDuration.get() * 1000L)
+    updatePlaybackState()
   }
 
   private fun seekBackward() {
     positionMs = positionMs?.minus(gesturePreferences.doubleTapToSeekDuration.get() * 1000L)
+    updatePlaybackState()
   }
 
   private fun updateMediaSessionMetadata() {
@@ -332,18 +336,18 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPVLib.EventObserver {
   }
 
   private fun updatePlaybackState() {
-    Log.d(TAG, "$positionMs / $durationMs")
     try {
+      val isPaused = paused == true
       val stateBuilder = PlaybackStateCompat.Builder()
         .setActions(getAvailableActions())
         .setState(
-          if (paused == true) {
+          if (isPaused) {
             PlaybackStateCompat.STATE_PAUSED
           } else {
             PlaybackStateCompat.STATE_PLAYING
           },
-          positionMs ?: 0,
-          1.0f,
+          positionMs ?: 0L,
+          if (isPaused) 0f else playbackSpeed,
         )
 
       mediaSession.setPlaybackState(stateBuilder.build())
@@ -438,8 +442,12 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPVLib.EventObserver {
   override fun onDestroy() {
     try {
       MPVLib.removeObserver(this)
+      mediaSession.isActive = false
       mediaSession.release()
       abandonAudioFocus()
+      audioFocusRequest = null
+      audioFocusCallback = null
+      mediaThumbnail = null
       super.onDestroy()
     } catch (e: Exception) {
       Log.e(TAG, "Error in onDestroy", e)

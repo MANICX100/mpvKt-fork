@@ -10,9 +10,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import live.mehiz.mpvkt.R
@@ -49,22 +49,22 @@ fun DoubleTapSeekTriangles(
     verticalAlignment = Alignment.CenterVertically,
     modifier = modifier.rotate(rotation),
   ) {
-    DoubleTapArrow(alpha1.value)
-    DoubleTapArrow(alpha2.value)
-    DoubleTapArrow(alpha3.value)
+    DoubleTapArrow { alpha1.value }
+    DoubleTapArrow { alpha2.value }
+    DoubleTapArrow { alpha3.value }
   }
 }
 
 @Composable
 private fun DoubleTapArrow(
-  alpha: Float,
+  alphaProvider: () -> Float,
 ) {
   Icon(
     painter = painterResource(R.drawable.ic_play_seek_triangle),
     contentDescription = null,
     modifier = Modifier
       .size(width = 16.dp, height = 20.dp)
-      .alpha(alpha = alpha),
+      .graphicsLayer { alpha = alphaProvider() },
     tint = Color.White,
   )
 }

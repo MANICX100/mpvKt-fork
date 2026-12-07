@@ -29,6 +29,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -46,7 +49,7 @@ import java.io.File
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BasicFilePicker(
-  onFileSelected: (Uri) -> Unit,
+  onSelectFile: (Uri) -> Unit,
   onDismiss: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -56,7 +59,11 @@ fun BasicFilePicker(
       android.os.Environment.getExternalStorageDirectory().absolutePath,
     )
   }
-  var files by remember { mutableStateOf(listFiles(currentPath)) }
+  var files by remember { mutableStateOf<List<File>>(emptyList()) }
+
+  LaunchedEffect(currentPath) {
+    files = withContext(Dispatchers.IO) { listFiles(currentPath) }
+  }
 
   // Launcher for external file picker
   val externalPicker = rememberLauncherForActivityResult(
@@ -64,7 +71,7 @@ fun BasicFilePicker(
   ) { result ->
     if (result.resultCode == android.app.Activity.RESULT_OK) {
       result.data?.data?.let { uri ->
-        onFileSelected(uri)
+        onSelectFile(uri)
       }
     }
   }
@@ -105,6 +112,7 @@ fun BasicFilePicker(
       HorizontalDivider()
 
       // Breadcrumb / back row
+      val parentDir = remember(currentPath) { File(currentPath).parentFile }
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -113,13 +121,11 @@ fun BasicFilePicker(
       ) {
         IconButton(
           onClick = {
-            val parent = File(currentPath).parentFile
-            if (parent != null && parent.canRead()) {
-              currentPath = parent.absolutePath
-              files = listFiles(currentPath)
+            if (parentDir != null && parentDir.canRead()) {
+              currentPath = parentDir.absolutePath
             }
           },
-          enabled = File(currentPath).parentFile != null,
+          enabled = parentDir != null,
         ) {
           Icon(Icons.AutoMirrored.Default.ArrowBack, contentDescription = "Up")
         }
@@ -142,9 +148,8 @@ fun BasicFilePicker(
               .clickable {
                 if (file.isDirectory) {
                   currentPath = file.absolutePath
-                  files = listFiles(currentPath)
                 } else {
-                  onFileSelected(Uri.fromFile(file))
+                  onSelectFile(Uri.fromFile(file))
                 }
               }
               .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -155,7 +160,11 @@ fun BasicFilePicker(
               imageVector = if (file.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
               contentDescription = null,
               modifier = Modifier.size(24.dp),
-              tint = if (file.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+              tint = if (file.isDirectory) {
+                MaterialTheme.colorScheme.primary
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
             )
             Text(
               text = file.name,

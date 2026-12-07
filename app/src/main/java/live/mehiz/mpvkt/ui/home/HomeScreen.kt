@@ -47,6 +47,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import `is`.xyz.mpv.Utils.PROTOCOLS
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import live.mehiz.mpvkt.R
 import live.mehiz.mpvkt.presentation.Screen
@@ -91,7 +93,7 @@ object HomeScreen : Screen {
         val uri = rememberTextFieldState()
         var isUrlValid by remember { mutableStateOf(true) }
         LaunchedEffect(uri.text) {
-          isUrlValid = uri.text.isNotEmpty() || isURLValid(uri.text.toString())
+          isUrlValid = uri.text.isEmpty() || isURLValid(uri.text.toString())
         }
         OutlinedTextField(
           state = uri,
@@ -130,104 +132,13 @@ object HomeScreen : Screen {
           }
         }
         if (showFilePicker) {
-          val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-          var currentPath by remember {
-            mutableStateOf(
-              android.os.Environment.getExternalStorageDirectory().absolutePath,
-            )
-          }
-          val files by remember(currentPath) {
-            mutableStateOf(listFiles(currentPath))
-          }
-          ModalBottomSheet(
-            onDismissRequest = { showFilePicker = false },
-            sheetState = sheetState,
-          ) {
-            Column(
-              modifier = Modifier
-                .fillMaxWidth()
-                .height(500.dp)
-                .padding(16.dp),
-            ) {
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-              ) {
-                Text(
-                  text = stringResource(R.string.home_pick_file),
-                  style = MaterialTheme.typography.titleMedium,
-                )
-                // Up button
-                IconButton(
-                  onClick = {
-                    val parent = File(currentPath).parentFile
-                    if (parent != null && parent.canRead()) {
-                      currentPath = parent.absolutePath
-                    }
-                  },
-                  enabled = File(currentPath).parentFile != null,
-                ) {
-                  Icon(Icons.Filled.FolderOpen, contentDescription = "Up")
-                }
-              }
-              Text(
-                text = currentPath,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 8.dp),
-              )
-              if (files.isEmpty() && !File(currentPath).canRead()) {
-                Text(
-                  text = "Cannot access this directory. Grant storage permission in Settings.",
-                  style = MaterialTheme.typography.bodyMedium,
-                  color = MaterialTheme.colorScheme.error,
-                  modifier = Modifier.padding(16.dp),
-                )
-              } else if (files.isEmpty()) {
-                Text(
-                  text = "No files found.",
-                  style = MaterialTheme.typography.bodyMedium,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  modifier = Modifier.padding(16.dp),
-                )
-              } else {
-                LazyColumn(
-                  modifier = Modifier.fillMaxWidth(),
-                ) {
-                  items(files, key = { it.absolutePath }) { file ->
-                    Row(
-                      modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                          if (file.isDirectory) {
-                            currentPath = file.absolutePath
-                          } else {
-                            showFilePicker = false
-                            playFile(Uri.fromFile(file).toString(), context)
-                          }
-                        }
-                        .padding(vertical = 12.dp),
-                      verticalAlignment = Alignment.CenterVertically,
-                      horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                      Icon(
-                        imageVector = if (file.isDirectory) Icons.Filled.FolderOpen else Icons.AutoMirrored.Filled.InsertDriveFile,
-                        contentDescription = null,
-                        tint = if (file.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                      )
-                      Text(
-                        text = file.name,
-                        style = MaterialTheme.typography.bodyLarge,
-                      )
-                    }
-                  }
-                }
-              }
-            }
-          }
+          HomeFilePickerSheet(
+            onDismiss = { showFilePicker = false },
+            onSelectFile = { file ->
+              showFilePicker = false
+              playFile(Uri.fromFile(file).toString(), context)
+            },
+          )
         }
       }
     }
@@ -249,6 +160,128 @@ object HomeScreen : Screen {
     val i = Intent(Intent.ACTION_VIEW, filepath.toUri())
     i.setClass(context, PlayerActivity::class.java)
     context.startActivity(i)
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HomeFilePickerSheet(
+  onDismiss: () -> Unit,
+  onSelectFile: (File) -> Unit,
+) {
+  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  var currentPath by remember {
+    mutableStateOf(
+      android.os.Environment.getExternalStorageDirectory().absolutePath,
+    )
+  }
+  var files by remember { mutableStateOf<List<File>>(emptyList()) }
+  var canReadDir by remember { mutableStateOf(true) }
+  var isLoading by remember { mutableStateOf(true) }
+  LaunchedEffect(currentPath) {
+    isLoading = true
+    val (loaded, readable) = withContext(Dispatchers.IO) {
+      val dir = File(currentPath)
+      listFiles(currentPath) to dir.canRead()
+    }
+    files = loaded
+    canReadDir = readable
+    isLoading = false
+  }
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = sheetState,
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(500.dp)
+        .padding(16.dp),
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text(
+          text = stringResource(R.string.home_pick_file),
+          style = MaterialTheme.typography.titleMedium,
+        )
+        val parentDir = remember(currentPath) { File(currentPath).parentFile }
+        IconButton(
+          onClick = {
+            if (parentDir != null && parentDir.canRead()) {
+              currentPath = parentDir.absolutePath
+            }
+          },
+          enabled = parentDir != null,
+        ) {
+          Icon(Icons.Filled.FolderOpen, contentDescription = "Up")
+        }
+      }
+      Text(
+        text = currentPath,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(bottom = 8.dp),
+      )
+      if (!isLoading && files.isEmpty() && !canReadDir) {
+        Text(
+          text = "Cannot access this directory. Grant storage permission in Settings.",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.error,
+          modifier = Modifier.padding(16.dp),
+        )
+      } else if (!isLoading && files.isEmpty()) {
+        Text(
+          text = "No files found.",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.padding(16.dp),
+        )
+      } else {
+        LazyColumn(
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          items(files, key = { it.absolutePath }) { file ->
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                  if (file.isDirectory) {
+                    currentPath = file.absolutePath
+                  } else {
+                    onSelectFile(file)
+                  }
+                }
+                .padding(vertical = 12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              Icon(
+                imageVector = if (file.isDirectory) {
+                  Icons.Filled.FolderOpen
+                } else {
+                  Icons.AutoMirrored.Filled.InsertDriveFile
+                },
+                contentDescription = null,
+                tint = if (file.isDirectory) {
+                  MaterialTheme.colorScheme.primary
+                } else {
+                  MaterialTheme.colorScheme.onSurfaceVariant
+                },
+              )
+              Text(
+                text = file.name,
+                style = MaterialTheme.typography.bodyLarge,
+              )
+            }
+          }
+        }
+      }
+    }
   }
 }
 

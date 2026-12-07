@@ -3,8 +3,10 @@ package live.mehiz.mpvkt.preferences.preference
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.preference.PreferenceManager
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import live.mehiz.mpvkt.preferences.preference.AndroidPreference.BooleanPrimitive
 import live.mehiz.mpvkt.preferences.preference.AndroidPreference.FloatPrimitive
 import live.mehiz.mpvkt.preferences.preference.AndroidPreference.IntPrimitive
@@ -18,7 +20,21 @@ class AndroidPreferenceStore(
   private val sharedPreferences: SharedPreferences = PreferenceManager.getDefaultSharedPreferences(context),
 ) : PreferenceStore {
 
-  private val keyFlow = sharedPreferences.keyFlow
+  private val _keyFlow = MutableSharedFlow<String?>(
+    extraBufferCapacity = 64,
+    onBufferOverflow = BufferOverflow.DROP_OLDEST,
+  )
+
+  // Keep a strong reference because SharedPreferences stores listeners in a WeakHashMap.
+  private val changeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key: String? ->
+    _keyFlow.tryEmit(key)
+  }
+
+  private val keyFlow: Flow<String?> = _keyFlow.asSharedFlow()
+
+  init {
+    sharedPreferences.registerOnSharedPreferenceChangeListener(changeListener)
+  }
 
   override fun getString(key: String, defaultValue: String): Preference<String> {
     return StringPrimitive(sharedPreferences, keyFlow, key, defaultValue)
@@ -64,16 +80,3 @@ class AndroidPreferenceStore(
     return sharedPreferences.all ?: emptyMap<String, Any>()
   }
 }
-
-private val SharedPreferences.keyFlow
-  get() = callbackFlow {
-    val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key: String? ->
-      trySend(
-        key,
-      )
-    }
-    registerOnSharedPreferenceChangeListener(listener)
-    awaitClose {
-      unregisterOnSharedPreferenceChangeListener(listener)
-    }
-  }

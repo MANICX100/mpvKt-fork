@@ -1,6 +1,5 @@
 package live.mehiz.mpvkt.ui.player.controls.components.panels
 
-import android.annotation.SuppressLint
 import androidx.annotation.StringRes
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +44,8 @@ import androidx.core.net.toUri
 import com.github.k1rakishou.fsaf.FileManager
 import com.yubyf.truetypeparser.TTFFile
 import `is`.xyz.mpv.MPVLib
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -64,7 +65,8 @@ import me.zhanghai.compose.preference.ProvidePreferenceLocals
 import me.zhanghai.compose.preference.preferenceTheme
 import org.koin.compose.koinInject
 
-@SuppressLint("MutableCollectionMutableState")
+private val FONT_FILE_REGEX = Regex(".*\\.[ot]tf$", RegexOption.IGNORE_CASE)
+
 @Composable
 fun SubtitleSettingsTypographyCard(
   modifier: Modifier = Modifier,
@@ -73,7 +75,9 @@ fun SubtitleSettingsTypographyCard(
   val preferences = koinInject<SubtitlesPreferences>()
   val fileManager = koinInject<FileManager>()
   var isExpanded by remember { mutableStateOf(true) }
-  val fonts by remember { mutableStateOf(mutableListOf(preferences.font.defaultValue())) }
+  var fonts by remember {
+    mutableStateOf<ImmutableList<String>>(persistentListOf(preferences.font.defaultValue()))
+  }
   var fontsLoadingIndicator: (@Composable () -> Unit)? by remember {
     val indicator: (@Composable () -> Unit) = {
       CircularProgressIndicator(Modifier.size(32.dp))
@@ -85,18 +89,23 @@ fun SubtitleSettingsTypographyCard(
       fontsLoadingIndicator = null
       return@LaunchedEffect
     }
-    withContext(Dispatchers.IO) {
-      fonts.addAll(
-        fileManager.listFiles(
-          fileManager.fromUri(preferences.fontsFolder.get().toUri()) ?: return@withContext,
-        ).filter {
-          fileManager.isFile(it) && fileManager.getName(it).lowercase().matches(".*\\.[ot]tf$".toRegex())
-        }.mapNotNull {
-          runCatching { TTFFile.open(fileManager.getInputStream(it)!!).families.values.first() }.getOrNull()
-        }.distinct(),
-      )
-      fontsLoadingIndicator = null
+    val loadedFonts = withContext(Dispatchers.IO) {
+      val dir = fileManager.fromUri(preferences.fontsFolder.get().toUri()) ?: return@withContext emptyList()
+      fileManager.listFiles(dir)
+        .filter { fileManager.isFile(it) && FONT_FILE_REGEX.matches(fileManager.getName(it)) }
+        .mapNotNull { file ->
+          runCatching {
+            fileManager.getInputStream(file)?.use { stream ->
+              TTFFile.open(stream).families.values.firstOrNull()
+            }
+          }.getOrNull()
+        }
+        .distinct()
     }
+    if (loadedFonts.isNotEmpty()) {
+      fonts = (listOf(preferences.font.defaultValue()) + loadedFonts).distinct().toImmutableList()
+    }
+    fontsLoadingIndicator = null
   }
 
   ExpandableCard(
@@ -118,13 +127,18 @@ fun SubtitleSettingsTypographyCard(
       val isItalic by MPVLib.propBoolean["sub-italic"].collectAsState()
       val mpvJustify by MPVLib.propString["sub-justify"].collectAsState()
       val justify by remember {
-        derivedStateOf { SubtitleJustification.entries.first { it.value == mpvJustify } }
+        derivedStateOf {
+          SubtitleJustification.entries.firstOrNull { it.value == mpvJustify } ?: SubtitleJustification.Auto
+        }
       }
       val font by MPVLib.propString["sub-font"].collectAsState()
       val fontSize by MPVLib.propInt["sub-font-size"].collectAsState()
       val mpvBorderStyle by MPVLib.propString["sub-border-style"].collectAsState()
       val borderStyle by remember {
-        derivedStateOf { SubtitlesBorderStyle.entries.first { it.value == mpvBorderStyle } }
+        derivedStateOf {
+          SubtitlesBorderStyle.entries.firstOrNull { it.value == mpvBorderStyle }
+            ?: SubtitlesBorderStyle.OutlineAndShadow
+        }
       }
       val borderSize by MPVLib.propInt["sub-outline-size"].collectAsState()
       val shadowOffset by MPVLib.propInt["sub-shadow-offset"].collectAsState()
@@ -202,8 +216,8 @@ fun SubtitleSettingsTypographyCard(
           modifier = Modifier.size(32.dp),
         )
         ExposedTextDropDownMenu(
-          selectedValue = font!!,
-          options = fonts.toImmutableList(),
+          selectedValue = font ?: preferences.font.get(),
+          options = fonts,
           label = stringResource(R.string.player_sheets_sub_typography_font),
           onValueChangedEvent = {
             preferences.font.set(it)
@@ -212,12 +226,13 @@ fun SubtitleSettingsTypographyCard(
           leadingIcon = fontsLoadingIndicator,
         )
       }
+      val resolvedFontSize = fontSize ?: preferences.fontSize.get()
       SliderItem(
         label = stringResource(R.string.player_sheets_sub_typography_font_size),
         max = 100,
         min = 1,
-        value = fontSize ?: preferences.fontSize.get(),
-        valueText = fontSize.toString(),
+        value = resolvedFontSize,
+        valueText = resolvedFontSize.toString(),
         onChange = {
           preferences.fontSize.set(it)
           MPVLib.setPropertyInt("sub-font-size", it)
@@ -242,10 +257,11 @@ fun SubtitleSettingsTypographyCard(
           icon = { Icon(Icons.Default.BorderStyle, null) },
         )
       }
+      val resolvedBorderSize = borderSize ?: preferences.borderSize.get()
       SliderItem(
         stringResource(R.string.player_sheets_sub_typography_border_size),
-        value = borderSize!!,
-        valueText = borderSize.toString(),
+        value = resolvedBorderSize,
+        valueText = resolvedBorderSize.toString(),
         onChange = {
           preferences.borderSize.set(it)
           MPVLib.setPropertyInt("sub-outline-size", it)
@@ -253,10 +269,11 @@ fun SubtitleSettingsTypographyCard(
         max = 100,
         icon = { Icon(Icons.Default.BorderColor, null) },
       )
+      val resolvedShadowOffset = shadowOffset ?: preferences.shadowOffset.get()
       SliderItem(
         stringResource(R.string.player_sheets_subtitles_shadow_offset),
-        value = shadowOffset!!,
-        valueText = shadowOffset.toString(),
+        value = resolvedShadowOffset,
+        valueText = resolvedShadowOffset.toString(),
         onChange = {
           preferences.shadowOffset.set(it)
           MPVLib.setPropertyInt("sub-shadow-offset", it)

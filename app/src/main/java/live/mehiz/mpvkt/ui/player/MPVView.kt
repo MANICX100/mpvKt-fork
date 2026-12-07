@@ -62,7 +62,44 @@ class MPVView(context: Context, attributes: AttributeSet) : BaseMPVView(context,
     // See https://github.com/mpv-player/mpv/issues/12708
     setVo("gpu")
     MPVLib.setOptionString("profile", "fast")
-    MPVLib.setOptionString("hwdec", if (decoderPreferences.tryHWDecoding.get()) "auto" else "no")
+
+    // Prefer zero-copy MediaCodec SurfaceTexture decoding (`mediacodec`) with automatic
+    // fallback to `mediacodec-copy` if a stream/codec cannot be decoded zero-copy.
+    // `hwdec=auto` defaults to `mediacodec-copy` on Android (~3MB/frame CPU readback).
+    val hwdecValue = when {
+      !decoderPreferences.tryHWDecoding.get() -> "no"
+      decoderPreferences.useYUV420P.get() -> "mediacodec-copy"
+      else -> "mediacodec,mediacodec-copy"
+    }
+    MPVLib.setOptionString("hwdec", hwdecValue)
+    MPVLib.setOptionString("hwdec-codecs", "all")
+
+    // GPU rendering & presentation latency tuning for high playback speeds & screen casting:
+    // - Cache compiled GLSL shaders on internal flash to prevent first-frame stalls
+    // - Use rgba8 FBOs to halve GPU memory bandwidth (safe with profile=fast)
+    // - Keep swapchain depth shallow for lowest presentation latency
+    MPVLib.setOptionString("gpu-shader-cache", "yes")
+    MPVLib.setOptionString("gpu-shader-cache-dir", ConfigDirs.shaderCachePath(context))
+    MPVLib.setOptionString("fbo-format", "rgba8")
+    MPVLib.setOptionString("swapchain-depth", "2")
+
+    // Fast multi-threaded software fallback when HW decoding is unavailable
+    MPVLib.setOptionString("vd-lavc-fast", "yes")
+    MPVLib.setOptionString("vd-lavc-threads", "0")
+
+    // Tight A/V sync & anti-stutter tuning for 1.1x-4x speeds and casting (e.g. PigeonCast):
+    // - autosync=30 smooths noisy Android AudioTrack/cast timestamp jitter that otherwise
+    //   causes stutter -> catch-up -> stutter cycles
+    // - audio-buffer=0.1 halves audio latency from mpv's 200ms default to 100ms
+    // - framedrop=vo drops late frames cleanly instead of stalling the decode pipeline
+    // - demuxer-readahead-secs=20 prevents I/O starvation at 4x playback speed
+    MPVLib.setOptionString("video-sync", "audio")
+    MPVLib.setOptionString("autosync", "30")
+    MPVLib.setOptionString("audio-buffer", "0.1")
+    MPVLib.setOptionString("initial-audio-sync", "yes")
+    MPVLib.setOptionString("framedrop", "vo")
+    MPVLib.setOptionString("hr-seek-framedrop", "yes")
+    MPVLib.setOptionString("demuxer-readahead-secs", "20")
 
     if (decoderPreferences.useYUV420P.get()) {
       MPVLib.setOptionString("vf", "format=yuv420p")
@@ -79,7 +116,7 @@ class MPVView(context: Context, attributes: AttributeSet) : BaseMPVView(context,
     val cacheMegs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) 64 else 32
     MPVLib.setOptionString("demuxer-max-bytes", "${cacheMegs * 1024 * 1024}")
     MPVLib.setOptionString("demuxer-max-back-bytes", "${cacheMegs * 1024 * 1024}")
-    //
+
     val screenshotDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
     screenshotDir.mkdirs()
     MPVLib.setOptionString("screenshot-directory", screenshotDir.path)
@@ -87,6 +124,7 @@ class MPVView(context: Context, attributes: AttributeSet) : BaseMPVView(context,
     VideoFilters.entries.forEach {
       MPVLib.setOptionString(it.mpvProperty, it.preference(decoderPreferences).get().toString())
     }
+    MPVLib.setOptionString("sharpen", decoderPreferences.sharpenFilter.get().toString())
 
     MPVLib.setOptionString("speed", playerPreferences.defaultSpeed.get().toString())
     // workaround for <https://github.com/mpv-player/mpv/issues/14651>

@@ -31,6 +31,8 @@ import live.mehiz.mpvkt.ui.theme.spacing
 import me.zhanghai.compose.preference.FooterPreference
 import me.zhanghai.compose.preference.ProvidePreferenceLocals
 import org.koin.compose.koinInject
+import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun VideoSettingsFiltersCard(
@@ -57,6 +59,7 @@ fun VideoSettingsFiltersCard(
       Column {
         TextButton(
           onClick = {
+            MPVLib.setPropertyFloat("sharpen", decoderPreferences.sharpenFilter.deleteAndGet())
             VideoFilters.entries.forEach {
               MPVLib.setPropertyInt(it.mpvProperty, it.preference(decoderPreferences).deleteAndGet())
             }
@@ -64,6 +67,25 @@ fun VideoSettingsFiltersCard(
         ) {
           Text(text = stringResource(id = R.string.generic_reset))
         }
+
+        val sharpenValue by decoderPreferences.sharpenFilter.collectAsState()
+        SliderItem(
+          label = stringResource(R.string.player_sheets_filters_sharpen),
+          value = sharpenValue,
+          valueText = if (sharpenValue <= 0f) {
+            stringResource(R.string.generic_disabled)
+          } else {
+            String.format(Locale.US, "%.2f", sharpenValue)
+          },
+          onChange = { raw ->
+            val stepped = (raw * 20f).roundToInt() / 20f
+            decoderPreferences.sharpenFilter.set(stepped)
+            MPVLib.setPropertyFloat("sharpen", stepped)
+          },
+          max = 2f,
+          min = 0f,
+          steps = 39,
+        )
 
         VideoFilters.entries.forEach { filter ->
           val value by filter.preference(decoderPreferences).collectAsState()

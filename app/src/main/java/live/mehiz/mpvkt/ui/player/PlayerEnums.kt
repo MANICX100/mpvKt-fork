@@ -48,7 +48,7 @@ enum class Decoder(val title: String, val value: String) {
 
   companion object {
     fun getDecoderFromValue(value: String): Decoder {
-      return Decoder.entries.first { it.value == value }
+      return Decoder.entries.firstOrNull { it.value == value } ?: SW
     }
   }
 }
