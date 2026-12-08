@@ -1,11 +1,42 @@
 # mpvKt-fork
 
+[![Latest Release](https://img.shields.io/github/v/release/MANICX100/mpvKt-fork?style=for-the-badge&logo=github&label=Release)](https://github.com/MANICX100/mpvKt-fork/releases/latest)
+[![Release Date](https://img.shields.io/github/release-date/MANICX100/mpvKt-fork?style=for-the-badge&logo=github&label=Released)](https://github.com/MANICX100/mpvKt-fork/releases/latest)
+[![Total Downloads](https://img.shields.io/github/downloads/MANICX100/mpvKt-fork/total?style=for-the-badge&logo=android&label=Downloads&color=3DDC84)](https://github.com/MANICX100/mpvKt-fork/releases)
+[![Last Commit](https://img.shields.io/github/last-commit/MANICX100/mpvKt-fork?style=for-the-badge&logo=git)](https://github.com/MANICX100/mpvKt-fork/commits/main)
+[![License](https://img.shields.io/github/license/MANICX100/mpvKt-fork?style=for-the-badge&color=blue)](LICENSE)
+
+[![GitHub Stars](https://img.shields.io/github/stars/MANICX100/mpvKt-fork?style=for-the-badge&logo=github)](https://github.com/MANICX100/mpvKt-fork/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/MANICX100/mpvKt-fork?style=for-the-badge&logo=github)](https://github.com/MANICX100/mpvKt-fork/network/members)
+[![GitHub Issues](https://img.shields.io/github/issues/MANICX100/mpvKt-fork?style=for-the-badge&logo=github)](https://github.com/MANICX100/mpvKt-fork/issues)
+[![Top Language](https://img.shields.io/github/languages/top/MANICX100/mpvKt-fork?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
+[![Code Size](https://img.shields.io/github/languages/code-size/MANICX100/mpvKt-fork?style=for-the-badge)](https://github.com/MANICX100/mpvKt-fork)
+[![Repo Size](https://img.shields.io/github/repo-size/MANICX100/mpvKt-fork?style=for-the-badge)](https://github.com/MANICX100/mpvKt-fork)
+
+[![Android](https://img.shields.io/badge/Android-5.0%2B%20(API%2021%E2%80%9336)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com/)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.2.20-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
+[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
+[![libmpv](https://img.shields.io/badge/mpv--android--lib-0.1.9-5E2B97?style=for-the-badge&logo=mpv&logoColor=white)](https://github.com/mpv-android/mpv-android)
+[![JDK](https://img.shields.io/badge/JDK-21-ED8B00?style=for-the-badge&logo=openjdk&logoColor=white)](https://adoptium.net/)
+
+[![Zero-Copy MediaCodec](https://img.shields.io/badge/HW%20Decode-Zero--Copy%20MediaCodec-FF6F00?style=for-the-badge&logo=opengl&logoColor=white)](https://github.com/MANICX100/mpvKt-fork/releases/latest)
+[![ABIs](https://img.shields.io/badge/ABI-arm64--v8a%20%7C%20armeabi--v7a%20%7C%20x86%20%7C%20x86__64-007ACC?style=for-the-badge)](https://github.com/MANICX100/mpvKt-fork/releases/latest)
+[![Syncthing-Fork](https://img.shields.io/badge/Sync-Syncthing--Fork-0891D1?style=for-the-badge&logo=syncthing&logoColor=white)](https://github.com/researchxxl/syncthing-android)
+[![Detekt](https://img.shields.io/badge/Detekt-Passing-00BFA5?style=for-the-badge&logo=kotlin&logoColor=white)](https://detekt.dev/)
+[![PRs](https://img.shields.io/badge/PRs-Not%20Accepted%20(Fork%20Welcome)-orange?style=for-the-badge)](#contributing)
+[![Donate](https://img.shields.io/badge/Donate-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/dkendall529?country.x=GB&locale.x=en_GB)
+
 A media player for Android based on [mpv-android](https://github.com/mpv-android/mpv-android) aiming to provide a *nicer* user interface over the original.
 
 This is a fork of [abdallahmehiz/mpvKt](https://github.com/abdallahmehiz/mpvKt) with key changes for personal use.
 
 ## What's different
 
+- Zero-copy `MediaCodec` GPU decoding (`hwdec=mediacodec,mediacodec-copy`) with `vo=gpu`, app-internal GPU shader cache, and automatic copy fallback
+- Low-latency A/V sync & frame pacing tuned for high-speed playback (`1.1x` default, smooth up to `4x+`) and casting
+- GPU-accelerated Artificial Sharpness slider (default `0.75`, range `0.00–2.00`) in Decoder Settings and the in-player Video Filters panel
+- Stable `gpu` video output (fixes the ~15-minute `gpu-next` `GL_OUT_OF_MEMORY` purple-screen bug)
+- Zero idle Compose recompositions and comprehensive resource/lifecycle leak fixes
 - Fixed subtitle picker UI bugs
 - A more modern design language
 - All config and `watch_later` files written to a publicly accessible SD location for cross-platform sync via [syncthing-fork](https://github.com/researchxxl/syncthing-android)
@@ -16,7 +47,7 @@ This is a fork of [abdallahmehiz/mpvKt](https://github.com/abdallahmehiz/mpvKt) 
 Java 21 is required for building. [Adoptium Temurin JDK 21](https://adoptium.net/) is recommended.
 
 ```bash
-./gradlew assembleDebug
+./gradlew assemblePreview
 ```
 
 ## License
