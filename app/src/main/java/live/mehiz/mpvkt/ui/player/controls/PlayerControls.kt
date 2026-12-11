@@ -57,7 +57,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.constraintlayout.compose.ConstraintLayout
 import androidx.constraintlayout.compose.Dimension
-import `is`.xyz.mpv.MPVLib
 import `is`.xyz.mpv.Utils
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.delay
@@ -71,6 +70,7 @@ import live.mehiz.mpvkt.preferences.preference.minusAssign
 import live.mehiz.mpvkt.preferences.preference.plusAssign
 import live.mehiz.mpvkt.ui.custombuttons.getButtons
 import live.mehiz.mpvkt.ui.player.Decoder.Companion.getDecoderFromValue
+import live.mehiz.mpvkt.ui.player.MpvEngine
 import live.mehiz.mpvkt.ui.player.Panels
 import live.mehiz.mpvkt.ui.player.PlayerActivity
 import live.mehiz.mpvkt.ui.player.PlayerUpdates
@@ -107,8 +107,8 @@ fun PlayerControls(
   val controlsShown by viewModel.controlsShown.collectAsState()
   val areControlsLocked by viewModel.areControlsLocked.collectAsState()
   val seekBarShown by viewModel.seekBarShown.collectAsState()
-  val pausedForCache by MPVLib.propBoolean["paused-for-cache"].collectAsState()
-  val paused by MPVLib.propBoolean["pause"].collectAsState()
+  val pausedForCache by MpvEngine.propBoolean["paused-for-cache"].collectAsState()
+  val paused by MpvEngine.propBoolean["pause"].collectAsState()
   val gestureSeekAmount by viewModel.gestureSeekAmount.collectAsState()
   var isSeeking by remember { mutableStateOf(false) }
   var resetControls by remember { mutableStateOf(true) }
@@ -284,7 +284,7 @@ fun PlayerControls(
           },
         ) {
           val volume by viewModel.currentVolume.collectAsState()
-          val mpvVolume by MPVLib.propInt["volume"].collectAsState()
+          val mpvVolume by MpvEngine.propInt["volume"].collectAsState()
           val boostCap by audioPreferences.volumeBoostCap.collectAsState()
           val displayVolumeAsPercentage by playerPreferences.displayVolumeAsPercentage.collectAsState()
           LaunchedEffect(volume, mpvVolume) {
@@ -423,11 +423,11 @@ fun PlayerControls(
         ) {
           // Scoped inside AnimatedVisibility so time-pos/remaining/cache updates never recompose
           // anything during playback when controls and seekbar are hidden.
-          val position by MPVLib.propInt["time-pos"].collectAsState()
-          val duration by MPVLib.propInt["duration"].collectAsState()
+          val position by MpvEngine.propInt["time-pos"].collectAsState()
+          val duration by MpvEngine.propInt["duration"].collectAsState()
           val invertDuration by playerPreferences.invertDuration.collectAsState()
-          val readAhead by MPVLib.propFloat["demuxer-cache-time"].collectAsState()
-          val remaining by MPVLib.propFloat["playtime-remaining"].collectAsState()
+          val readAhead by MpvEngine.propFloat["demuxer-cache-time"].collectAsState()
+          val remaining by MpvEngine.propFloat["playtime-remaining"].collectAsState()
           val preciseSeeking by playerPreferences.preciseSeeking.collectAsState()
           val chapters by viewModel.chapters.collectAsState()
           SeekbarWithTimers(
@@ -468,7 +468,7 @@ fun PlayerControls(
             end.linkTo(topRightControls.start)
           },
         ) {
-          val mediaTitle by MPVLib.propString["media-title"].collectAsState()
+          val mediaTitle by MpvEngine.propString["media-title"].collectAsState()
           TopLeftPlayerControls(
             mediaTitle = mediaTitle ?: "",
             onBackClick = onBackPress,
@@ -495,7 +495,7 @@ fun PlayerControls(
             end.linkTo(parent.end)
           },
         ) {
-          val mpvDecoder by MPVLib.propString["hwdec-current"].collectAsState()
+          val mpvDecoder by MpvEngine.propString["hwdec-current"].collectAsState()
           val decoder = remember(mpvDecoder) { getDecoderFromValue(mpvDecoder ?: "auto") }
           val chapters by viewModel.chapters.collectAsState()
           val showChaptersButton by playerPreferences.showChaptersButton.collectAsState()
@@ -586,8 +586,8 @@ fun PlayerControls(
             end.linkTo(bottomRightControls.start)
           },
         ) {
-          val playbackSpeed by MPVLib.propFloat["speed"].collectAsState()
-          val currentChapter by MPVLib.propInt["chapter"].collectAsState()
+          val playbackSpeed by MpvEngine.propFloat["speed"].collectAsState()
+          val currentChapter by MpvEngine.propInt["chapter"].collectAsState()
           val chapters by viewModel.chapters.collectAsState()
           val showChapterIndicator by playerPreferences.currentChaptersIndicator.collectAsState()
           BottomLeftPlayerControls(
@@ -597,7 +597,7 @@ fun PlayerControls(
             onLockControls = viewModel::lockControls,
             onCycleRotation = viewModel::cycleScreenRotations,
             onPlaybackSpeedChange = {
-              MPVLib.setPropertyFloat("speed", it)
+              MpvEngine.setPropertyFloat("speed", it)
               playerPreferences.defaultSpeed.set(it)
             },
             onOpenSheet = onOpenSheet,
@@ -657,10 +657,10 @@ private fun PlayerSheetsHost(
   val subtitles by viewModel.subtitleTracks.collectAsState()
   val audioTracks by viewModel.audioTracks.collectAsState()
   val chapters by viewModel.chapters.collectAsState()
-  val currentChapter by MPVLib.propInt["chapter"].collectAsState()
-  val mpvDecoder by MPVLib.propString["hwdec-current"].collectAsState()
+  val currentChapter by MpvEngine.propInt["chapter"].collectAsState()
+  val mpvDecoder by MpvEngine.propString["hwdec-current"].collectAsState()
   val decoder = remember(mpvDecoder) { getDecoderFromValue(mpvDecoder ?: "auto") }
-  val playbackSpeed by MPVLib.propFloat["speed"].collectAsState()
+  val playbackSpeed by MpvEngine.propFloat["speed"].collectAsState()
   val sleepTimerTimeRemaining by viewModel.remainingTime.collectAsState()
   val speedPresets by playerPreferences.speedPresets.collectAsState()
   val sortedSpeedPresets = remember(speedPresets) {
@@ -677,29 +677,29 @@ private fun PlayerSheetsHost(
     audioTracks = audioTracks,
     onAddAudio = viewModel::addAudio,
     onSelectAudio = {
-      if (MPVLib.getPropertyInt("aid") == it.id) {
-        MPVLib.setPropertyBoolean("aid", false)
+      if (MpvEngine.getPropertyInt("aid") == it.id) {
+        MpvEngine.setPropertyBoolean("aid", false)
       } else {
-        MPVLib.setPropertyInt("aid", it.id)
+        MpvEngine.setPropertyInt("aid", it.id)
       }
     },
     chapter = chapters.getOrNull(currentChapter ?: 0),
     chapters = chapters,
     onSeekToChapter = {
-      MPVLib.setPropertyInt("chapter", it)
+      MpvEngine.setPropertyInt("chapter", it)
       viewModel.unpause()
     },
     decoder = decoder,
-    onUpdateDecoder = { MPVLib.setPropertyString("hwdec", it.value) },
+    onUpdateDecoder = { MpvEngine.setPropertyString("hwdec", it.value) },
     speed = playbackSpeed ?: playerPreferences.defaultSpeed.get(),
-    onSpeedChange = { MPVLib.setPropertyFloat("speed", it.toFixed(2)) },
+    onSpeedChange = { MpvEngine.setPropertyFloat("speed", it.toFixed(2)) },
     onMakeDefaultSpeed = { playerPreferences.defaultSpeed.set(it.toFixed(2)) },
     onAddSpeedPreset = { playerPreferences.speedPresets += it.toFixed(2).toString() },
     onRemoveSpeedPreset = { playerPreferences.speedPresets -= it.toFixed(2).toString() },
     onResetSpeedPresets = playerPreferences.speedPresets::delete,
     speedPresets = sortedSpeedPresets,
     onResetDefaultSpeed = {
-      MPVLib.setPropertyFloat("speed", playerPreferences.defaultSpeed.deleteAndGet().toFixed(2))
+      MpvEngine.setPropertyFloat("speed", playerPreferences.defaultSpeed.deleteAndGet().toFixed(2))
     },
     sleepTimerTimeRemaining = sleepTimerTimeRemaining,
     onStartSleepTimer = viewModel::startTimer,

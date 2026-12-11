@@ -27,7 +27,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import `is`.xyz.mpv.MPVLib
 import live.mehiz.mpvkt.R
 import live.mehiz.mpvkt.preferences.DecoderPreferences
 import live.mehiz.mpvkt.preferences.preference.collectAsState
@@ -36,6 +35,7 @@ import live.mehiz.mpvkt.presentation.components.ExpandableCard
 import live.mehiz.mpvkt.presentation.components.SliderItem
 import live.mehiz.mpvkt.ui.player.DebandSettings
 import live.mehiz.mpvkt.ui.player.Debanding
+import live.mehiz.mpvkt.ui.player.MpvEngine
 import live.mehiz.mpvkt.ui.player.controls.CARDS_MAX_WIDTH
 import live.mehiz.mpvkt.ui.player.controls.panelCardsColors
 import live.mehiz.mpvkt.ui.theme.spacing
@@ -76,16 +76,23 @@ fun VideoSettingsDebandCard(modifier: Modifier = Modifier) {
                 decoderPreferences.debanding.set(it)
                 when (it) {
                   Debanding.None -> {
-                    MPVLib.setOptionString("deband", "no")
-                    MPVLib.command("vf", "remove", "@deband")
+                    MpvEngine.setOptionString("deband", "no")
+                    MpvEngine.command("vf", "remove", "@deband")
+                    if (decoderPreferences.sharpenFilter.get() <= 0f) {
+                      MpvEngine.setOptionString("gpu-dumb-mode", "yes")
+                    }
                   }
                   Debanding.CPU -> {
-                    MPVLib.setOptionString("deband", "no")
-                    MPVLib.command("vf", "add", "@deband:gradfun=radius=12")
+                    MpvEngine.setOptionString("deband", "no")
+                    MpvEngine.command("vf", "add", "@deband:gradfun=radius=12")
+                    if (decoderPreferences.sharpenFilter.get() <= 0f) {
+                      MpvEngine.setOptionString("gpu-dumb-mode", "yes")
+                    }
                   }
                   Debanding.GPU -> {
-                    MPVLib.setOptionString("deband", "yes")
-                    MPVLib.command("vf", "remove", "@deband")
+                    MpvEngine.setOptionString("gpu-dumb-mode", "no")
+                    MpvEngine.setOptionString("deband", "yes")
+                    MpvEngine.command("vf", "remove", "@deband")
                   }
                 }
               },
@@ -104,10 +111,13 @@ fun VideoSettingsDebandCard(modifier: Modifier = Modifier) {
           TextButton(
             onClick = {
               decoderPreferences.debanding.set(Debanding.None)
-              MPVLib.setOptionString("deband", "no")
-              MPVLib.command("vf", "remove", "@deband")
+              MpvEngine.setOptionString("deband", "no")
+              MpvEngine.command("vf", "remove", "@deband")
+              if (decoderPreferences.sharpenFilter.get() <= 0f) {
+                MpvEngine.setOptionString("gpu-dumb-mode", "yes")
+              }
               DebandSettings.entries.forEach {
-                MPVLib.setPropertyInt(it.mpvProperty, it.preference(decoderPreferences).deleteAndGet())
+                MpvEngine.setPropertyInt(it.mpvProperty, it.preference(decoderPreferences).deleteAndGet())
               }
             },
           ) {
@@ -129,7 +139,7 @@ fun VideoSettingsDebandCard(modifier: Modifier = Modifier) {
             valueText = value.toString(),
             onChange = {
               debandSettings.preference(decoderPreferences).set(it)
-              MPVLib.setPropertyInt(debandSettings.mpvProperty, it)
+              MpvEngine.setPropertyInt(debandSettings.mpvProperty, it)
             },
             min = debandSettings.start,
             max = debandSettings.end,

@@ -27,12 +27,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import `is`.xyz.mpv.MPVLib
 import live.mehiz.mpvkt.R
 import live.mehiz.mpvkt.preferences.AudioPreferences
 import live.mehiz.mpvkt.preferences.preference.collectAsState
 import live.mehiz.mpvkt.presentation.components.PlayerSheet
 import live.mehiz.mpvkt.presentation.components.SliderItem
+import live.mehiz.mpvkt.ui.player.MpvEngine
 import live.mehiz.mpvkt.ui.theme.spacing
 import me.zhanghai.compose.preference.ProvidePreferenceLocals
 import me.zhanghai.compose.preference.SwitchPreference
@@ -110,7 +110,7 @@ fun PlaybackSpeedSheet(
           value = pitchCorrection,
           onValueChange = {
             audioPreferences.audioPitchCorrection.set(it)
-            MPVLib.setPropertyBoolean("audio-pitch-correction", it)
+            MpvEngine.setPropertyBoolean("audio-pitch-correction", it)
           },
           title = { Text(text = stringResource(id = R.string.pref_audio_pitch_correction_title)) },
           summary = { Text(text = stringResource(id = R.string.pref_audio_pitch_correction_summary)) },

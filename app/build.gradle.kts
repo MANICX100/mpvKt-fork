@@ -1,6 +1,7 @@
 import com.android.build.api.variant.FilterConfiguration
 import io.gitlab.arturbosch.detekt.Detekt
 import org.apache.commons.io.output.ByteArrayOutputStream
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
   alias(libs.plugins.ksp)
@@ -19,10 +20,10 @@ android {
 
   defaultConfig {
     applicationId = "com.manicx100.mpvktfork"
-    minSdk = 21
+    minSdk = 24
     targetSdk = 36
-    versionCode = 6
-    versionName = "6"
+    versionCode = 7
+    versionName = "7"
 
     vectorDrawables {
       useSupportLibrary = true
@@ -65,9 +66,6 @@ android {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
   }
-  kotlinOptions {
-    jvmTarget = "17"
-  }
   buildFeatures {
     compose = true
     viewBinding = true
@@ -98,10 +96,94 @@ android {
   androidResources {
     generateLocaleConfig = true
   }
+  sourceSets {
+    getByName("main") {
+      jniLibs.srcDir(layout.buildDirectory.dir("generated/zigJniLibs"))
+    }
+  }
+}
+
+val buildZigNativeLibs by tasks.registering {
+  val zigSource = file("src/main/zig/mpvkt_native.zig")
+  val outDir = layout.buildDirectory.dir("generated/zigJniLibs")
+  inputs.file(zigSource)
+  outputs.dir(outDir)
+
+  doLast {
+    val zigPath = listOf("/usr/bin/zig", "/usr/local/bin/zig")
+      .firstOrNull { file(it).canExecute() }
+      ?: System.getenv("PATH")?.split(File.pathSeparator)
+        ?.map { File(it, "zig") }
+        ?.firstOrNull { it.canExecute() }
+        ?.absolutePath
+
+    val sdkDir = android.sdkDirectory
+    val ndkDir = File(sdkDir, "ndk").listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }
+    if (zigPath == null || ndkDir == null) {
+      logger.warn("Zig or Android NDK not found; skipping native Zig acceleration build (Kotlin fallback active).")
+      return@doLast
+    }
+
+    val hostTag = when {
+      System.getProperty("os.name").lowercase().contains("mac") -> "darwin-x86_64"
+      else -> "linux-x86_64"
+    }
+    val sysroot = File(ndkDir, "toolchains/llvm/prebuilt/$hostTag/sysroot")
+    val libcTmpDir = layout.buildDirectory.dir("tmp/zigLibc").get().asFile.apply { mkdirs() }
+    val abis = listOf(
+      Triple("aarch64-linux-android.24", "aarch64-linux-android", "arm64-v8a"),
+      Triple("arm-linux-androideabi.24", "arm-linux-androideabi", "armeabi-v7a"),
+      Triple("x86_64-linux-android.24", "x86_64-linux-android", "x86_64"),
+      Triple("x86-linux-android.24", "i686-linux-android", "x86"),
+    )
+
+    for ((zigTarget, ndkTriple, abi) in abis) {
+      val abiOutDir = File(outDir.get().asFile, abi).apply { mkdirs() }
+      val libDir = File(sysroot, "usr/lib/$ndkTriple/24")
+      val libcFile = File(libcTmpDir, "libc_$abi.txt")
+      libcFile.writeText(
+        """
+        include_dir=${sysroot.absolutePath}/usr/include
+        sys_include_dir=${sysroot.absolutePath}/usr/include/$ndkTriple
+        crt_dir=${libDir.absolutePath}
+        msvc_lib_dir=
+        kernel32_lib_dir=
+        gcc_dir=
+        """.trimIndent(),
+      )
+      exec {
+        commandLine(
+          zigPath,
+          "build-lib",
+          "-target",
+          zigTarget,
+          "-OReleaseFast",
+          "-dynamic",
+          "-fstrip",
+          "--libc",
+          libcFile.absolutePath,
+          "-I",
+          "${sysroot.absolutePath}/usr/include",
+          "-L",
+          libDir.absolutePath,
+          "-lc",
+          "-ldl",
+          "-fsoname=libmpvkt_native.so",
+          zigSource.absolutePath,
+          "-femit-bin=${File(abiOutDir, "libmpvkt_native.so").absolutePath}",
+        )
+      }
+    }
+  }
+}
+
+tasks.named("preBuild") {
+  dependsOn(buildZigNativeLibs)
 }
 
 kotlin {
   compilerOptions {
+    jvmTarget.set(JvmTarget.JVM_17)
     freeCompilerArgs.addAll("-Xwhen-guards", "-Xcontext-parameters")
   }
 }

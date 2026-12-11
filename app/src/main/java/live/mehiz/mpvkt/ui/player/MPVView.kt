@@ -3,13 +3,16 @@ package live.mehiz.mpvkt.ui.player
 import android.content.Context
 import android.os.Build
 import android.os.Environment
+import android.system.Os
 import android.util.AttributeSet
 import android.util.Log
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import android.view.Surface
+import android.view.SurfaceHolder
 import `is`.xyz.mpv.BaseMPVView
 import `is`.xyz.mpv.KeyMapping
-import `is`.xyz.mpv.MPVLib
+import `is`.xyz.mpv.MPV
 import live.mehiz.mpvkt.preferences.AdvancedPreferences
 import live.mehiz.mpvkt.preferences.AudioPreferences
 import live.mehiz.mpvkt.preferences.DecoderPreferences
@@ -17,10 +20,15 @@ import live.mehiz.mpvkt.preferences.PlayerPreferences
 import live.mehiz.mpvkt.preferences.SubtitlesPreferences
 import live.mehiz.mpvkt.ui.player.controls.components.panels.toColorHexString
 import live.mehiz.mpvkt.util.ConfigDirs
+import live.mehiz.mpvkt.util.NativeHardwareProfile
+import live.mehiz.mpvkt.util.NativePerfBridge
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
+import java.io.File
+import kotlin.math.abs
 import kotlin.reflect.KProperty
 
+@Suppress("TooManyFunctions")
 class MPVView(context: Context, attributes: AttributeSet) : BaseMPVView(context, attributes), KoinComponent {
 
   private val audioPreferences: AudioPreferences by inject()
@@ -31,24 +39,77 @@ class MPVView(context: Context, attributes: AttributeSet) : BaseMPVView(context,
 
   var isExiting = false
 
+  @Volatile
+  private var lastSurfaceFrameRate: Float = 0f
+
+  fun initializePlayer(configDir: String, cacheDir: String) {
+    // Point Fontconfig to app-internal fonts.conf + cacheDir before mpv initializes
+    // so libass never stalls scanning /system/fonts on frame 1.
+    val fontsConf = File(context.filesDir, "fonts.conf")
+    if (fontsConf.exists()) {
+      runCatching { Os.setenv("FONTCONFIG_FILE", fontsConf.absolutePath, true) }
+    }
+    MpvEngine.attach(mpv)
+    initialize(configDir, cacheDir)
+  }
+
+  fun destroyPlayer() {
+    MpvEngine.detach(mpv)
+    destroy()
+  }
+
+  /**
+   * Hints Android SurfaceFlinger (API 30+) with the effective playback frame rate
+   * (`containerFps * speed`) so LTPO/VRR displays never drop refresh rate below playback cadence.
+   */
+  fun updateSurfaceFrameRate(effectiveFps: Float) {
+    val surface = holder.surface
+    val canUpdate = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+      effectiveFps > 0f &&
+      abs(effectiveFps - lastSurfaceFrameRate) >= 0.25f &&
+      surface != null &&
+      surface.isValid
+    if (!canUpdate) return
+    lastSurfaceFrameRate = effectiveFps
+    runCatching {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        surface.setFrameRate(
+          effectiveFps,
+          Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+          Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+        )
+      } else {
+        surface.setFrameRate(effectiveFps, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+      }
+    }
+  }
+
+  override fun surfaceCreated(holder: SurfaceHolder) {
+    super.surfaceCreated(holder)
+    // mpv-android-lib 0.2.2 initializes with pause=true; ensure playback starts immediately.
+    if (!isExiting) {
+      mpv.setPropertyBoolean("pause", false)
+    }
+  }
+
   /**
    * Returns the video aspect ratio. Rotation is taken into account.
    */
   fun getVideoOutAspect(): Double? {
-    return MPVLib.getPropertyDouble("video-params/aspect")?.let {
+    return MpvEngine.getPropertyDouble("video-params/aspect")?.let {
       if (it < 0.001) return 0.0
-      if ((MPVLib.getPropertyInt("video-params/rotate") ?: 0) % 180 == 90) 1.0 / it else it
+      if ((MpvEngine.getPropertyInt("video-params/rotate") ?: 0) % 180 == 90) 1.0 / it else it
     }
   }
 
   class TrackDelegate(private val name: String) {
     operator fun getValue(thisRef: Any?, property: KProperty<*>): Int {
-      val v = MPVLib.getPropertyString(name)
+      val v = MpvEngine.getPropertyString(name)
       // we can get null here for "no" or other invalid value
       return v?.toIntOrNull() ?: -1
     }
     operator fun setValue(thisRef: Any?, property: KProperty<*>, value: Int) {
-      if (value == -1) MPVLib.setPropertyString(name, "no") else MPVLib.setPropertyInt(name, value)
+      if (value == -1) MpvEngine.setPropertyString(name, "no") else MpvEngine.setPropertyInt(name, value)
     }
   }
 
@@ -57,98 +118,131 @@ class MPVView(context: Context, attributes: AttributeSet) : BaseMPVView(context,
   var aid: Int by TrackDelegate("aid")
 
   override fun initOptions() {
-    // Always use `gpu`: `gpu-next` leaks GPU memory on Android's OpenGL path until
-    // GL_OUT_OF_MEMORY turns the video solid purple after ~15 minutes of playback.
-    // See https://github.com/mpv-player/mpv/issues/12708
-    setVo("gpu")
-    MPVLib.setOptionString("profile", "fast")
+    val hw = NativePerfBridge.hardwareProfile
+    configureDecoderAndQueue(hw)
+    configureGpuPipeline()
+    configureSyncAndDemuxer(hw)
 
-    // Prefer zero-copy MediaCodec SurfaceTexture decoding (`mediacodec`) with automatic
-    // fallback to `mediacodec-copy` if a stream/codec cannot be decoded zero-copy.
-    // `hwdec=auto` defaults to `mediacodec-copy` on Android (~3MB/frame CPU readback).
-    val hwdecValue = when {
-      !decoderPreferences.tryHWDecoding.get() -> "no"
-      decoderPreferences.useYUV420P.get() -> "mediacodec-copy"
-      else -> "mediacodec,mediacodec-copy"
-    }
-    MPVLib.setOptionString("hwdec", hwdecValue)
-    MPVLib.setOptionString("hwdec-codecs", "all")
+    mpv.setOptionString("msg-level", "all=" + if (advancedPreferences.verboseLogging.get()) "v" else "warn")
+    mpv.setPropertyBoolean("keep-open", true)
+    mpv.setPropertyBoolean("input-default-bindings", true)
 
-    // GPU rendering & presentation latency tuning for high playback speeds & screen casting:
-    // - Cache compiled GLSL shaders on internal flash to prevent first-frame stalls
-    // - Use rgba8 FBOs to halve GPU memory bandwidth (safe with profile=fast)
-    // - Keep swapchain depth shallow for lowest presentation latency
-    MPVLib.setOptionString("gpu-shader-cache", "yes")
-    MPVLib.setOptionString("gpu-shader-cache-dir", ConfigDirs.shaderCachePath(context))
-    MPVLib.setOptionString("fbo-format", "rgba8")
-    MPVLib.setOptionString("swapchain-depth", "2")
-
-    // Fast multi-threaded software fallback when HW decoding is unavailable
-    MPVLib.setOptionString("vd-lavc-fast", "yes")
-    MPVLib.setOptionString("vd-lavc-threads", "0")
-
-    // Tight A/V sync & anti-stutter tuning for 1.1x-4x speeds and casting (e.g. PigeonCast):
-    // - autosync=30 smooths noisy Android AudioTrack/cast timestamp jitter that otherwise
-    //   causes stutter -> catch-up -> stutter cycles
-    // - audio-buffer=0.1 halves audio latency from mpv's 200ms default to 100ms
-    // - framedrop=vo drops late frames cleanly instead of stalling the decode pipeline
-    // - demuxer-readahead-secs=20 prevents I/O starvation at 4x playback speed
-    MPVLib.setOptionString("video-sync", "audio")
-    MPVLib.setOptionString("autosync", "30")
-    MPVLib.setOptionString("audio-buffer", "0.1")
-    MPVLib.setOptionString("initial-audio-sync", "yes")
-    MPVLib.setOptionString("framedrop", "vo")
-    MPVLib.setOptionString("hr-seek-framedrop", "yes")
-    MPVLib.setOptionString("demuxer-readahead-secs", "20")
-
-    if (decoderPreferences.useYUV420P.get()) {
-      MPVLib.setOptionString("vf", "format=yuv420p")
-    }
-    MPVLib.setOptionString("msg-level", "all=" + if (advancedPreferences.verboseLogging.get()) "v" else "warn")
-
-    MPVLib.setPropertyBoolean("keep-open", true)
-    MPVLib.setPropertyBoolean("input-default-bindings", true)
-
-    MPVLib.setOptionString("tls-verify", "yes")
-    MPVLib.setOptionString("tls-ca-file", "${ConfigDirs.configPath(context)}/cacert.pem")
-
-    // Limit demuxer cache since the defaults are too high for mobile devices
-    val cacheMegs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) 64 else 32
-    MPVLib.setOptionString("demuxer-max-bytes", "${cacheMegs * 1024 * 1024}")
-    MPVLib.setOptionString("demuxer-max-back-bytes", "${cacheMegs * 1024 * 1024}")
+    mpv.setOptionString("tls-verify", "yes")
+    mpv.setOptionString("tls-ca-file", "${ConfigDirs.configPath(context)}/cacert.pem")
 
     val screenshotDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
     screenshotDir.mkdirs()
-    MPVLib.setOptionString("screenshot-directory", screenshotDir.path)
+    mpv.setOptionString("screenshot-directory", screenshotDir.path)
 
     VideoFilters.entries.forEach {
-      MPVLib.setOptionString(it.mpvProperty, it.preference(decoderPreferences).get().toString())
+      val value = it.preference(decoderPreferences).get()
+      if (value != 0) {
+        mpv.setOptionString(it.mpvProperty, value.toString())
+      }
     }
-    MPVLib.setOptionString("sharpen", decoderPreferences.sharpenFilter.get().toString())
+    val sharpenVal = decoderPreferences.sharpenFilter.get()
+    if (sharpenVal > 0f) {
+      mpv.setOptionString("sharpen", sharpenVal.toString())
+    }
 
-    MPVLib.setOptionString("speed", playerPreferences.defaultSpeed.get().toString())
-    // workaround for <https://github.com/mpv-player/mpv/issues/14651>
-    MPVLib.setOptionString("vd-lavc-film-grain", "cpu")
-
+    mpv.setOptionString("speed", playerPreferences.defaultSpeed.get().toString())
     setupSubtitlesOptions()
     setupAudioOptions()
   }
 
+  private fun configureDecoderAndQueue(hw: NativeHardwareProfile) {
+    val tryHw = decoderPreferences.tryHWDecoding.get()
+    val useYuv420p = decoderPreferences.useYUV420P.get()
+    val hwdecValue = when {
+      !tryHw -> "no"
+      useYuv420p -> "mediacodec-copy"
+      else -> "mediacodec,mediacodec-copy"
+    }
+    mpv.setOptionString("hwdec", hwdecValue)
+    mpv.setOptionString("hwdec-codecs", "all")
+
+    // Native NDK AMediaCodec (bypasses Java JNI MediaCodec overhead) + max VPU operating rate
+    // so hardware decoders run at peak clock for 4K60 100Mbps+ and 1.1x-4x speeds.
+    mpv.setOptionString("vd-lavc-o", "ndk_codec=1,operating_rate=240")
+
+    // Decoupled asynchronous video decode queue:
+    // Cap at 3 samples for HW MediaCodec so AImageReader/MediaCodec's surface buffer pool
+    // can never be exhausted; use 16 samples for software fallback.
+    mpv.setOptionString("vd-queue-enable", "yes")
+    mpv.setOptionString("vd-queue-max-samples", if (tryHw) "3" else "16")
+    mpv.setOptionString("vd-queue-max-secs", "2")
+    mpv.setOptionString("vd-queue-max-bytes", hw.vdQueueMaxBytes.toString())
+
+    // Fast multi-threaded software fallback tuned to Zig-probed SoC topology + direct rendering
+    mpv.setOptionString("vd-lavc-fast", "yes")
+    mpv.setOptionString("vd-lavc-dr", "yes")
+    mpv.setOptionString("vd-lavc-threads", hw.optimalLavcThreads.toString())
+
+    if (useYuv420p) {
+      mpv.setOptionString("vf", "format=yuv420p")
+    }
+  }
+
+  private fun configureGpuPipeline() {
+    // Use `vo=gpu` + `gpu-api=opengl` for true zero-copy MediaCodec (`hwdec_aimagereader` / SurfaceTexture).
+    // On Android, `gpu-next` + Vulkan currently falls back to CPU `mediacodec-copy` (~25MB/frame readback)
+    // and `gpu-next` + OpenGL suffers from long-session GL memory leaks (mpv-player/mpv#12708).
+    setVo("gpu")
+    mpv.setOptionString("gpu-api", "opengl")
+    mpv.setOptionString("profile", "fast")
+
+    val canUseDumbMode = decoderPreferences.sharpenFilter.get() <= 0f &&
+      decoderPreferences.debanding.get() != Debanding.GPU
+    mpv.setOptionString("gpu-shader-cache", "yes")
+    mpv.setOptionString("gpu-shader-cache-dir", ConfigDirs.shaderCachePath(context))
+    mpv.setOptionString("fbo-format", "rgba8")
+    mpv.setOptionString("swapchain-depth", "3")
+    mpv.setOptionString("gpu-dumb-mode", if (canUseDumbMode) "yes" else "no")
+    mpv.setOptionString("scale", "bilinear")
+    mpv.setOptionString("dscale", "bilinear")
+    mpv.setOptionString("cscale", "bilinear")
+    mpv.setOptionString("dither", "no")
+    mpv.setOptionString("correct-downscaling", "no")
+    mpv.setOptionString("linear-downscaling", "no")
+    mpv.setOptionString("sigmoid-upscaling", "no")
+    mpv.setOptionString("interpolation", "no")
+    mpv.setOptionString("blend-subtitles", "no")
+  }
+
+  private fun configureSyncAndDemuxer(hw: NativeHardwareProfile) {
+    // Prefer `opensles` first: its monotonic buffer clock eliminates the 80-107ms video cadence
+    // stutter spikes caused by quantized Android AudioTrack/AAudio HAL timestamp jumps.
+    mpv.setOptionString("ao", "opensles,aaudio,audiotrack")
+    mpv.setOptionString("video-sync", "audio")
+    mpv.setOptionString("autosync", "30")
+    mpv.setOptionString("audio-buffer", "0.05")
+    mpv.setOptionString("initial-audio-sync", "yes")
+    mpv.setOptionString("video-latency-hacks", "yes")
+    mpv.setOptionString("framedrop", "vo")
+    mpv.setOptionString("hr-seek-framedrop", "yes")
+
+    // Threaded demuxer with RAM-scaled readahead prevents I/O starvation on 100Mbps+ 4K streams
+    mpv.setOptionString("demuxer-thread", "yes")
+    mpv.setOptionString("demuxer-readahead-secs", "30")
+    mpv.setOptionString("demuxer-max-bytes", hw.demuxerMaxBytes.toString())
+    mpv.setOptionString("demuxer-max-back-bytes", hw.demuxerMaxBackBytes.toString())
+  }
+
   override fun observeProperties() {
-    for ((name, format) in observedProps) MPVLib.observeProperty(name, format)
+    for ((name, format) in observedProps) mpv.observeProperty(name, format)
   }
 
   override fun postInitOptions() {
     when (decoderPreferences.debanding.get()) {
       Debanding.None -> {}
-      Debanding.CPU -> MPVLib.command("vf", "add", "@deband:gradfun=radius=12")
-      Debanding.GPU -> MPVLib.setOptionString("deband", "yes")
+      Debanding.CPU -> mpv.command("vf", "add", "@deband:gradfun=radius=12")
+      Debanding.GPU -> mpv.setOptionString("deband", "yes")
     }
 
     advancedPreferences.enabledStatisticsPage.get().let {
       if (it != 0) {
-        MPVLib.command("script-binding", "stats/display-stats-toggle")
-        MPVLib.command("script-binding", "stats/display-page-$it")
+        mpv.command("script-binding", "stats/display-stats-toggle")
+        mpv.command("script-binding", "stats/display-page-$it")
       }
     }
   }
@@ -188,64 +282,66 @@ class MPVView(context: Context, attributes: AttributeSet) : BaseMPVView(context,
 
     val action = if (event.action == KeyEvent.ACTION_DOWN) "keydown" else "keyup"
     mod.add(mapped)
-    MPVLib.command(action, mod.joinToString("+"))
+    mpv.command(action, mod.joinToString("+"))
 
     return true
   }
 
   private val observedProps = mapOf(
-    "pause" to MPVLib.mpvFormat.MPV_FORMAT_FLAG,
-    "video-params/aspect" to MPVLib.mpvFormat.MPV_FORMAT_DOUBLE,
-    "eof-reached" to MPVLib.mpvFormat.MPV_FORMAT_FLAG,
+    "pause" to MPV.mpvFormat.MPV_FORMAT_FLAG,
+    "video-params/aspect" to MPV.mpvFormat.MPV_FORMAT_DOUBLE,
+    "container-fps" to MPV.mpvFormat.MPV_FORMAT_DOUBLE,
+    "speed" to MPV.mpvFormat.MPV_FORMAT_DOUBLE,
+    "eof-reached" to MPV.mpvFormat.MPV_FORMAT_FLAG,
 
-    "user-data/mpvkt/show_text" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
-    "user-data/mpvkt/toggle_ui" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
-    "user-data/mpvkt/show_panel" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
-    "user-data/mpvkt/set_button_title" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
-    "user-data/mpvkt/reset_button_title" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
-    "user-data/mpvkt/toggle_button" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
-    "user-data/mpvkt/seek_by" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
-    "user-data/mpvkt/seek_to" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
-    "user-data/mpvkt/seek_by_with_text" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
-    "user-data/mpvkt/seek_to_with_text" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
-    "user-data/mpvkt/software_keyboard" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
+    "user-data/mpvkt/show_text" to MPV.mpvFormat.MPV_FORMAT_STRING,
+    "user-data/mpvkt/toggle_ui" to MPV.mpvFormat.MPV_FORMAT_STRING,
+    "user-data/mpvkt/show_panel" to MPV.mpvFormat.MPV_FORMAT_STRING,
+    "user-data/mpvkt/set_button_title" to MPV.mpvFormat.MPV_FORMAT_STRING,
+    "user-data/mpvkt/reset_button_title" to MPV.mpvFormat.MPV_FORMAT_STRING,
+    "user-data/mpvkt/toggle_button" to MPV.mpvFormat.MPV_FORMAT_STRING,
+    "user-data/mpvkt/seek_by" to MPV.mpvFormat.MPV_FORMAT_STRING,
+    "user-data/mpvkt/seek_to" to MPV.mpvFormat.MPV_FORMAT_STRING,
+    "user-data/mpvkt/seek_by_with_text" to MPV.mpvFormat.MPV_FORMAT_STRING,
+    "user-data/mpvkt/seek_to_with_text" to MPV.mpvFormat.MPV_FORMAT_STRING,
+    "user-data/mpvkt/software_keyboard" to MPV.mpvFormat.MPV_FORMAT_STRING,
   )
 
   private fun setupAudioOptions() {
-    MPVLib.setOptionString("alang", audioPreferences.preferredLanguages.get())
-    MPVLib.setOptionString("audio-delay", (audioPreferences.defaultAudioDelay.get() / 1000.0).toString())
-    MPVLib.setOptionString("audio-pitch-correction", audioPreferences.audioPitchCorrection.get().toString())
-    MPVLib.setOptionString("volume-max", (audioPreferences.volumeBoostCap.get() + 100).toString())
+    mpv.setOptionString("alang", audioPreferences.preferredLanguages.get())
+    mpv.setOptionString("audio-delay", (audioPreferences.defaultAudioDelay.get() / 1000.0).toString())
+    mpv.setOptionString("audio-pitch-correction", audioPreferences.audioPitchCorrection.get().toString())
+    mpv.setOptionString("volume-max", (audioPreferences.volumeBoostCap.get() + 100).toString())
   }
 
   // Setup
   private fun setupSubtitlesOptions() {
-    MPVLib.setOptionString("slang", subtitlesPreferences.preferredLanguages.get())
+    mpv.setOptionString("slang", subtitlesPreferences.preferredLanguages.get())
 
-    MPVLib.setOptionString("sub-fonts-dir", ConfigDirs.cachePath(context) + "/")
-    MPVLib.setOptionString("sub-delay", (subtitlesPreferences.defaultSubDelay.get() / 1000.0).toString())
-    MPVLib.setOptionString("sub-speed", subtitlesPreferences.defaultSubSpeed.get().toString())
-    MPVLib.setOptionString(
+    mpv.setOptionString("sub-fonts-dir", ConfigDirs.cachePath(context) + "/")
+    mpv.setOptionString("sub-delay", (subtitlesPreferences.defaultSubDelay.get() / 1000.0).toString())
+    mpv.setOptionString("sub-speed", subtitlesPreferences.defaultSubSpeed.get().toString())
+    mpv.setOptionString(
       "secondary-sub-delay",
-      (subtitlesPreferences.defaultSecondarySubDelay.get() / 1000.0).toString()
+      (subtitlesPreferences.defaultSecondarySubDelay.get() / 1000.0).toString(),
     )
 
-    MPVLib.setOptionString("sub-font", subtitlesPreferences.font.get())
+    mpv.setOptionString("sub-font", subtitlesPreferences.font.get())
     if (subtitlesPreferences.overrideAssSubs.get()) {
-      MPVLib.setOptionString("sub-ass-override", "force")
-      MPVLib.setOptionString("sub-ass-justify", "yes")
+      mpv.setOptionString("sub-ass-override", "force")
+      mpv.setOptionString("sub-ass-justify", "yes")
     }
-    MPVLib.setOptionString("sub-font-size", subtitlesPreferences.fontSize.get().toString())
-    MPVLib.setOptionString("sub-bold", if (subtitlesPreferences.bold.get()) "yes" else "no")
-    MPVLib.setOptionString("sub-italic", if (subtitlesPreferences.italic.get()) "yes" else "no")
-    MPVLib.setOptionString("sub-justify", subtitlesPreferences.justification.get().value)
-    MPVLib.setOptionString("sub-color", subtitlesPreferences.textColor.get().toColorHexString())
-    MPVLib.setOptionString("sub-back-color", subtitlesPreferences.backgroundColor.get().toColorHexString())
-    MPVLib.setOptionString("sub-border-color", subtitlesPreferences.borderColor.get().toColorHexString())
-    MPVLib.setOptionString("sub-border-size", subtitlesPreferences.borderSize.get().toString())
-    MPVLib.setOptionString("sub-border-style", subtitlesPreferences.borderStyle.get().value)
-    MPVLib.setOptionString("sub-shadow-offset", subtitlesPreferences.shadowOffset.get().toString())
-    MPVLib.setOptionString("sub-pos", subtitlesPreferences.subPos.get().toString())
-    MPVLib.setOptionString("sub-scale", subtitlesPreferences.subScale.get().toString())
+    mpv.setOptionString("sub-font-size", subtitlesPreferences.fontSize.get().toString())
+    mpv.setOptionString("sub-bold", if (subtitlesPreferences.bold.get()) "yes" else "no")
+    mpv.setOptionString("sub-italic", if (subtitlesPreferences.italic.get()) "yes" else "no")
+    mpv.setOptionString("sub-justify", subtitlesPreferences.justification.get().value)
+    mpv.setOptionString("sub-color", subtitlesPreferences.textColor.get().toColorHexString())
+    mpv.setOptionString("sub-back-color", subtitlesPreferences.backgroundColor.get().toColorHexString())
+    mpv.setOptionString("sub-border-color", subtitlesPreferences.borderColor.get().toColorHexString())
+    mpv.setOptionString("sub-border-size", subtitlesPreferences.borderSize.get().toString())
+    mpv.setOptionString("sub-border-style", subtitlesPreferences.borderStyle.get().value)
+    mpv.setOptionString("sub-shadow-offset", subtitlesPreferences.shadowOffset.get().toString())
+    mpv.setOptionString("sub-pos", subtitlesPreferences.subPos.get().toString())
+    mpv.setOptionString("sub-scale", subtitlesPreferences.subScale.get().toString())
   }
 }

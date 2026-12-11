@@ -43,7 +43,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import com.github.k1rakishou.fsaf.FileManager
 import com.yubyf.truetypeparser.TTFFile
-import `is`.xyz.mpv.MPVLib
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -56,6 +55,7 @@ import live.mehiz.mpvkt.preferences.preference.deleteAndGet
 import live.mehiz.mpvkt.presentation.components.ExpandableCard
 import live.mehiz.mpvkt.presentation.components.ExposedTextDropDownMenu
 import live.mehiz.mpvkt.presentation.components.SliderItem
+import live.mehiz.mpvkt.ui.player.MpvEngine
 import live.mehiz.mpvkt.ui.player.controls.CARDS_MAX_WIDTH
 import live.mehiz.mpvkt.ui.player.controls.panelCardsColors
 import live.mehiz.mpvkt.ui.theme.spacing
@@ -123,25 +123,25 @@ fun SubtitleSettingsTypographyCard(
     colors = panelCardsColors(),
   ) {
     Column {
-      val isBold by MPVLib.propBoolean["sub-bold"].collectAsState()
-      val isItalic by MPVLib.propBoolean["sub-italic"].collectAsState()
-      val mpvJustify by MPVLib.propString["sub-justify"].collectAsState()
+      val isBold by MpvEngine.propBoolean["sub-bold"].collectAsState()
+      val isItalic by MpvEngine.propBoolean["sub-italic"].collectAsState()
+      val mpvJustify by MpvEngine.propString["sub-justify"].collectAsState()
       val justify by remember {
         derivedStateOf {
           SubtitleJustification.entries.firstOrNull { it.value == mpvJustify } ?: SubtitleJustification.Auto
         }
       }
-      val font by MPVLib.propString["sub-font"].collectAsState()
-      val fontSize by MPVLib.propInt["sub-font-size"].collectAsState()
-      val mpvBorderStyle by MPVLib.propString["sub-border-style"].collectAsState()
+      val font by MpvEngine.propString["sub-font"].collectAsState()
+      val fontSize by MpvEngine.propInt["sub-font-size"].collectAsState()
+      val mpvBorderStyle by MpvEngine.propString["sub-border-style"].collectAsState()
       val borderStyle by remember {
         derivedStateOf {
           SubtitlesBorderStyle.entries.firstOrNull { it.value == mpvBorderStyle }
             ?: SubtitlesBorderStyle.OutlineAndShadow
         }
       }
-      val borderSize by MPVLib.propInt["sub-outline-size"].collectAsState()
-      val shadowOffset by MPVLib.propInt["sub-shadow-offset"].collectAsState()
+      val borderSize by MpvEngine.propInt["sub-outline-size"].collectAsState()
+      val shadowOffset by MpvEngine.propInt["sub-shadow-offset"].collectAsState()
       Row(
         Modifier
           .fillMaxWidth()
@@ -153,7 +153,7 @@ fun SubtitleSettingsTypographyCard(
           checked = isBold == true,
           onCheckedChange = {
             preferences.bold.set(it)
-            MPVLib.setPropertyBoolean("sub-bold", it)
+            MpvEngine.setPropertyBoolean("sub-bold", it)
           },
         ) {
           Icon(
@@ -166,7 +166,7 @@ fun SubtitleSettingsTypographyCard(
           checked = isItalic == true,
           onCheckedChange = {
             preferences.italic.set(it)
-            MPVLib.setPropertyBoolean("sub-italic", it)
+            MpvEngine.setPropertyBoolean("sub-italic", it)
           },
         ) {
           Icon(
@@ -179,13 +179,13 @@ fun SubtitleSettingsTypographyCard(
           IconToggleButton(
             checked = justify == justification,
             onCheckedChange = {
-              MPVLib.setPropertyBoolean("sub-ass-justify", it)
+              MpvEngine.setPropertyBoolean("sub-ass-justify", it)
               if (it) {
                 preferences.justification.set(justification)
-                MPVLib.setPropertyString("sub-justify", justification.value)
+                MpvEngine.setPropertyString("sub-justify", justification.value)
               } else {
                 preferences.justification.set(SubtitleJustification.Auto)
-                MPVLib.setPropertyString("sub-justify", SubtitleJustification.Auto.value)
+                MpvEngine.setPropertyString("sub-justify", SubtitleJustification.Auto.value)
               }
             },
           ) {
@@ -221,7 +221,7 @@ fun SubtitleSettingsTypographyCard(
           label = stringResource(R.string.player_sheets_sub_typography_font),
           onValueChangedEvent = {
             preferences.font.set(it)
-            MPVLib.setPropertyString("sub-font", it)
+            MpvEngine.setPropertyString("sub-font", it)
           },
           leadingIcon = fontsLoadingIndicator,
         )
@@ -235,7 +235,7 @@ fun SubtitleSettingsTypographyCard(
         valueText = resolvedFontSize.toString(),
         onChange = {
           preferences.fontSize.set(it)
-          MPVLib.setPropertyInt("sub-font-size", it)
+          MpvEngine.setPropertyInt("sub-font-size", it)
         },
       ) {
         Icon(Icons.Default.FormatSize, null)
@@ -247,7 +247,7 @@ fun SubtitleSettingsTypographyCard(
           borderStyle,
           onValueChange = {
             preferences.borderStyle.set(it)
-            MPVLib.setPropertyString("sub-border-style", it.value)
+            MpvEngine.setPropertyString("sub-border-style", it.value)
           },
           title = { Text(stringResource(R.string.player_sheets_subtitles_border_style)) },
           valueToText = { AnnotatedString(context.getString(it.titleRes)) },
@@ -264,7 +264,7 @@ fun SubtitleSettingsTypographyCard(
         valueText = resolvedBorderSize.toString(),
         onChange = {
           preferences.borderSize.set(it)
-          MPVLib.setPropertyInt("sub-outline-size", it)
+          MpvEngine.setPropertyInt("sub-outline-size", it)
         },
         max = 100,
         icon = { Icon(Icons.Default.BorderColor, null) },
@@ -276,7 +276,7 @@ fun SubtitleSettingsTypographyCard(
         valueText = resolvedShadowOffset.toString(),
         onChange = {
           preferences.shadowOffset.set(it)
-          MPVLib.setPropertyInt("sub-shadow-offset", it)
+          MpvEngine.setPropertyInt("sub-shadow-offset", it)
         },
         max = 100,
         icon = { Icon(painterResource(R.drawable.sharp_shadow_24), null) },
@@ -286,15 +286,15 @@ fun SubtitleSettingsTypographyCard(
 }
 
 fun resetTypography(preferences: SubtitlesPreferences) {
-  MPVLib.setPropertyBoolean("sub-bold", preferences.bold.deleteAndGet())
-  MPVLib.setPropertyBoolean("sub-italic", preferences.italic.deleteAndGet())
-  MPVLib.setPropertyBoolean("sub-ass-justify", preferences.overrideAssSubs.deleteAndGet())
-  MPVLib.setPropertyString("sub-justify", preferences.justification.deleteAndGet().value)
-  MPVLib.setPropertyString("sub-font", preferences.font.deleteAndGet())
-  MPVLib.setPropertyInt("sub-font-size", preferences.fontSize.deleteAndGet())
-  MPVLib.setPropertyInt("sub-border-size", preferences.borderSize.deleteAndGet())
-  MPVLib.setPropertyInt("sub-shadow-offset", preferences.shadowOffset.deleteAndGet())
-  MPVLib.setPropertyString("sub-border-style", preferences.borderStyle.deleteAndGet().value)
+  MpvEngine.setPropertyBoolean("sub-bold", preferences.bold.deleteAndGet())
+  MpvEngine.setPropertyBoolean("sub-italic", preferences.italic.deleteAndGet())
+  MpvEngine.setPropertyBoolean("sub-ass-justify", preferences.overrideAssSubs.deleteAndGet())
+  MpvEngine.setPropertyString("sub-justify", preferences.justification.deleteAndGet().value)
+  MpvEngine.setPropertyString("sub-font", preferences.font.deleteAndGet())
+  MpvEngine.setPropertyInt("sub-font-size", preferences.fontSize.deleteAndGet())
+  MpvEngine.setPropertyInt("sub-border-size", preferences.borderSize.deleteAndGet())
+  MpvEngine.setPropertyInt("sub-shadow-offset", preferences.shadowOffset.deleteAndGet())
+  MpvEngine.setPropertyString("sub-border-style", preferences.borderStyle.deleteAndGet().value)
 }
 
 enum class SubtitlesBorderStyle(

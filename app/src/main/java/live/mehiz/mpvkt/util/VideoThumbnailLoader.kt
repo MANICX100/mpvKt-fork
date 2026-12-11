@@ -80,7 +80,11 @@ object VideoThumbnailLoader {
 
   private fun extractScaledThumbnail(path: String): Bitmap? {
     val file = File(path)
-    if (!file.exists() || !file.isFile || file.extension.lowercase() !in videoExtensions) return null
+    val isVideo = file.exists() && file.isFile && (
+      (NativePerfBridge.isNativeLoaded && NativePerfBridge.isVideoFilename(file.name)) ||
+        file.extension.lowercase() in videoExtensions
+      )
+    if (!isVideo) return null
 
     var retriever: MediaMetadataRetriever? = null
     return try {

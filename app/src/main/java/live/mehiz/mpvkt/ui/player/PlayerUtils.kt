@@ -7,11 +7,13 @@ import android.util.Log
 import `is`.xyz.mpv.MPVNode
 import `is`.xyz.mpv.Utils
 import kotlinx.serialization.json.Json
+import live.mehiz.mpvkt.util.NativePerfBridge
 
 internal fun Uri.openContentFd(context: Context): String? {
   val fd = context.contentResolver.openFileDescriptor(this, "r")?.detachFd() ?: return null
   return try {
-    Utils.findRealPath(fd)?.also {
+    val realPath = NativePerfBridge.resolveFdPath(fd) ?: Utils.findRealPath(fd)
+    realPath?.also {
       ParcelFileDescriptor.adoptFd(fd).close()
     } ?: "fd://$fd"
   } catch (e: Exception) {

@@ -23,12 +23,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import `is`.xyz.mpv.MPVLib
 import live.mehiz.mpvkt.R
 import live.mehiz.mpvkt.preferences.SubtitlesPreferences
 import live.mehiz.mpvkt.preferences.preference.deleteAndGet
 import live.mehiz.mpvkt.presentation.components.ExpandableCard
 import live.mehiz.mpvkt.presentation.components.SliderItem
+import live.mehiz.mpvkt.ui.player.MpvEngine
 import live.mehiz.mpvkt.ui.player.controls.CARDS_MAX_WIDTH
 import live.mehiz.mpvkt.ui.player.controls.components.sheets.toFixed
 import live.mehiz.mpvkt.ui.player.controls.panelCardsColors
@@ -56,26 +56,27 @@ fun SubtitlesMiscellaneousCard(modifier: Modifier = Modifier) {
     ProvidePreferenceLocals {
       Column {
         var overrideAssSubs by remember {
-          mutableStateOf(MPVLib.getPropertyString("sub-ass-override").also { println(it) } == "force")
+          mutableStateOf(MpvEngine.getPropertyString("sub-ass-override") == "force")
         }
         SwitchPreference(
           overrideAssSubs,
           onValueChange = {
             overrideAssSubs = it
             preferences.overrideAssSubs.set(it)
-            MPVLib.setPropertyString("sub-ass-override", if (it) "force" else "scale")
+            MpvEngine.setPropertyString("sub-ass-override", if (it) "force" else "scale")
           },
           { Text(stringResource(R.string.player_sheets_sub_override_ass)) },
         )
-        val subScale by MPVLib.propFloat["sub-scale"].collectAsState()
-        val subPos by MPVLib.propInt["sub-pos"].collectAsState()
+        val subScale by MpvEngine.propFloat["sub-scale"].collectAsState()
+        val subPos by MpvEngine.propInt["sub-pos"].collectAsState()
+        val resolvedSubScale = subScale ?: preferences.subScale.get()
         SliderItem(
           label = stringResource(R.string.player_sheets_sub_scale),
-          value = subScale!!,
-          valueText = subScale!!.toFixed(2).toString(),
+          value = resolvedSubScale,
+          valueText = resolvedSubScale.toFixed(2).toString(),
           onChange = {
             preferences.subScale.set(it)
-            MPVLib.setPropertyFloat("sub-scale", it)
+            MpvEngine.setPropertyFloat("sub-scale", it)
           },
           max = 5f,
           icon = {
@@ -88,10 +89,10 @@ fun SubtitlesMiscellaneousCard(modifier: Modifier = Modifier) {
         SliderItem(
           label = stringResource(R.string.player_sheets_sub_position),
           value = subPos ?: preferences.subPos.get(),
-          valueText = subPos.toString(),
+          valueText = (subPos ?: preferences.subPos.get()).toString(),
           onChange = {
             preferences.subPos.set(it)
-            MPVLib.setPropertyInt("sub-pos", it)
+            MpvEngine.setPropertyInt("sub-pos", it)
           },
           max = 150,
           icon = {
@@ -110,13 +111,13 @@ fun SubtitlesMiscellaneousCard(modifier: Modifier = Modifier) {
           TextButton(
             onClick = {
               preferences.subPos.deleteAndGet().let {
-                MPVLib.setPropertyInt("sub-pos", it)
+                MpvEngine.setPropertyInt("sub-pos", it)
               }
               preferences.subScale.deleteAndGet().let {
-                MPVLib.setPropertyFloat("sub-scale", it)
+                MpvEngine.setPropertyFloat("sub-scale", it)
               }
               preferences.overrideAssSubs.deleteAndGet().let { overrideAssSubs = it }
-              MPVLib.setPropertyString("sub-ass-override", "scale") // mpv's default is 'scale'
+              MpvEngine.setPropertyString("sub-ass-override", "scale") // mpv's default is 'scale'
             },
           ) {
             Row {

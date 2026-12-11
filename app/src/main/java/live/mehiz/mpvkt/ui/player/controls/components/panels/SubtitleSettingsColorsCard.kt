@@ -37,13 +37,13 @@ import androidx.core.graphics.blue
 import androidx.core.graphics.green
 import androidx.core.graphics.red
 import androidx.core.graphics.toColorInt
-import `is`.xyz.mpv.MPVLib
 import live.mehiz.mpvkt.R
 import live.mehiz.mpvkt.preferences.SubtitlesPreferences
 import live.mehiz.mpvkt.preferences.preference.Preference
 import live.mehiz.mpvkt.preferences.preference.deleteAndGet
 import live.mehiz.mpvkt.presentation.components.ExpandableCard
 import live.mehiz.mpvkt.presentation.components.TintedSliderItem
+import live.mehiz.mpvkt.ui.player.MpvEngine
 import live.mehiz.mpvkt.ui.player.controls.CARDS_MAX_WIDTH
 import live.mehiz.mpvkt.ui.player.controls.panelCardsColors
 import live.mehiz.mpvkt.ui.theme.spacing
@@ -120,7 +120,7 @@ fun SubtitleSettingsColorsCard(
         onColorChange = {
           currentColor = it
           currentColorType.preference(preferences).set(it)
-          MPVLib.setPropertyString(currentColorType.property, it.toColorHexString())
+          MpvEngine.setPropertyString(currentColorType.property, it.toColorHexString())
         },
       )
     }
@@ -162,20 +162,22 @@ enum class SubColorType(
 fun resetColors(preferences: SubtitlesPreferences, type: SubColorType) {
   when (type) {
     SubColorType.Text -> {
-      MPVLib.setPropertyString("sub-color", preferences.textColor.deleteAndGet().toColorHexString())
+      MpvEngine.setPropertyString("sub-color", preferences.textColor.deleteAndGet().toColorHexString())
     }
 
     SubColorType.Border -> {
-      MPVLib.setPropertyString("sub-border-color", preferences.borderColor.deleteAndGet().toColorHexString())
+      MpvEngine.setPropertyString("sub-border-color", preferences.borderColor.deleteAndGet().toColorHexString())
     }
 
     SubColorType.Background -> {
-      MPVLib.setPropertyString("sub-back-color", preferences.backgroundColor.deleteAndGet().toColorHexString())
+      MpvEngine.setPropertyString("sub-back-color", preferences.backgroundColor.deleteAndGet().toColorHexString())
     }
   }
 }
 
-val getCurrentMPVColor: (SubColorType) -> Int = { MPVLib.getPropertyString(it.property)!!.uppercase().toColorInt() }
+val getCurrentMPVColor: (SubColorType) -> Int = {
+  runCatching { MpvEngine.getPropertyString(it.property)?.uppercase()?.toColorInt() }.getOrNull() ?: 0
+}
 
 @Composable
 fun SubtitlesColorPicker(

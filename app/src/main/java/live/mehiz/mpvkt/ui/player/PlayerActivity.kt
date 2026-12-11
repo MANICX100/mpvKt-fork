@@ -42,7 +42,7 @@ import androidx.media.AudioAttributesCompat
 import androidx.media.AudioFocusRequestCompat
 import androidx.media.AudioManagerCompat
 import com.github.k1rakishou.fsaf.FileManager
-import `is`.xyz.mpv.MPVLib
+import `is`.xyz.mpv.MPV
 import `is`.xyz.mpv.MPVNode
 import `is`.xyz.mpv.Utils
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +61,7 @@ import live.mehiz.mpvkt.preferences.SubtitlesPreferences
 import live.mehiz.mpvkt.ui.player.controls.PlayerControls
 import live.mehiz.mpvkt.ui.theme.MpvKtTheme
 import live.mehiz.mpvkt.util.ConfigDirs
+import live.mehiz.mpvkt.util.NativePerfBridge
 import org.koin.android.ext.android.inject
 import java.io.File
 
@@ -85,6 +86,9 @@ class PlayerActivity : AppCompatActivity() {
   private var fileName = ""
   private var mediaPlaybackService: MediaPlaybackService? = null
   private var serviceBound = false
+  private var perfBoostHandle = 0L
+  private var lastContainerFps = 0.0
+  private var lastPlaybackSpeed = 1.1
 
   private var audioFocusRequest: AudioFocusRequestCompat? = null
   private var restoreAudioFocus: () -> Unit = {}
@@ -115,6 +119,7 @@ class PlayerActivity : AppCompatActivity() {
     setContentView(binding.root)
 
     setupMPV()
+    perfBoostHandle = NativePerfBridge.beginPlaybackBoost()
     setupAudio()
     setupMediaSession()
     getPlayableUri(intent)?.let(player::playFile)
@@ -170,11 +175,13 @@ class PlayerActivity : AppCompatActivity() {
 
     player.isExiting = true
     if (isFinishing) {
-      MPVLib.command("stop")
+      MpvEngine.command("stop")
     }
-    MPVLib.removeObserver(playerObserver)
-    // Call player.destroy() instead of MPVLib.destroy() so BaseMPVView removes its SurfaceHolder.Callback
-    player.destroy()
+    MpvEngine.removeObserver(playerObserver)
+    // Call player.destroyPlayer() so BaseMPVView removes its SurfaceHolder.Callback and detaches MpvEngine
+    player.destroyPlayer()
+    NativePerfBridge.endPlaybackBoost(perfBoostHandle)
+    perfBoostHandle = 0L
 
     super.onDestroy()
   }
@@ -251,6 +258,7 @@ class PlayerActivity : AppCompatActivity() {
     windowInsetsController.hide(WindowInsetsCompat.Type.navigationBars())
     windowInsetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
     window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+    requestMaxDisplayRefreshRate()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
       window.attributes.layoutInDisplayCutoutMode = if (playerPreferences.drawOverDisplayCutout.get()) {
         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -276,7 +284,6 @@ class PlayerActivity : AppCompatActivity() {
     } catch (e: Exception) {
       Log.e(TAG, "Failed to copy MPV assets: ${e.message}")
     }
-    syncInternalAssetsToPublicConfig()
     try {
       copyMPVScripts()
     } catch (e: Exception) {
@@ -287,8 +294,9 @@ class PlayerActivity : AppCompatActivity() {
     } catch (e: Exception) {
       Log.e(TAG, "Failed to copy MPV config files: ${e.message}")
     }
-    // fonts can be lazily loaded
+    // Non-blocking background sync of public assets and fonts to minimize startup TTFF
     lifecycleScope.launch(Dispatchers.IO) {
+      syncInternalAssetsToPublicConfig()
       try {
         copyMPVFonts()
       } catch (e: Exception) {
@@ -316,19 +324,53 @@ class PlayerActivity : AppCompatActivity() {
     }
   }
 
+  private fun requestMaxDisplayRefreshRate() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+    runCatching {
+      val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        display
+      } else {
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay
+      }
+      val currentMode = currentDisplay?.mode
+      val bestMode = if (currentDisplay != null && currentMode != null) {
+        currentDisplay.supportedModes
+          .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+          .maxByOrNull { it.refreshRate }
+      } else {
+        null
+      }
+      if (bestMode != null && window.attributes.preferredDisplayModeId != bestMode.modeId) {
+        window.attributes = window.attributes.apply {
+          preferredDisplayModeId = bestMode.modeId
+        }
+      }
+    }
+  }
+
+  private fun updateEffectivePlaybackCadence() {
+    val fps = lastContainerFps
+    if (fps <= 0.0) return
+    val effectiveFps = (fps * lastPlaybackSpeed).coerceIn(1.0, 240.0)
+    player.updateSurfaceFrameRate(effectiveFps.toFloat())
+    val targetNs = (1_000_000_000.0 / effectiveFps).toLong()
+    NativePerfBridge.updateTargetFrameDuration(perfBoostHandle, targetNs)
+  }
+
   private fun setupMPV() {
     copyMPVAssets()
     val configPath = ConfigDirs.configPath(this)
     val cachePath = ConfigDirs.cachePath(this)
-    player.initialize(configPath, cachePath)
+    player.initializePlayer(configPath, cachePath)
     // Use public watch_later dir so Syncthing can sync resume positions
-    MPVLib.setOptionString("watch-later-directory", ConfigDirs.watchLaterPath(this))
-    MPVLib.setOptionString("save-watch-later", "yes")
-    MPVLib.addObserver(playerObserver)
+    MpvEngine.setOptionString("watch-later-directory", ConfigDirs.watchLaterPath(this))
+    MpvEngine.setOptionString("save-watch-later", "yes")
+    MpvEngine.addObserver(playerObserver)
   }
 
   private fun setupAudio() {
-    audioPreferences.audioChannels.get().let { MPVLib.setPropertyString(it.property, it.value) }
+    audioPreferences.audioChannels.get().let { MpvEngine.setPropertyString(it.property, it.value) }
 
     val request = AudioFocusRequestCompat.Builder(AudioManagerCompat.AUDIOFOCUS_GAIN).also {
       it.setAudioAttributes(
@@ -413,7 +455,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     writeIfChanged(file, customButtonsContent)
-    MPVLib.command("load-script", file.absolutePath)
+    MpvEngine.command("load-script", file.absolutePath)
   }
 
   private fun copyDefaultSubfont(cachePath: String) {
@@ -455,9 +497,9 @@ class PlayerActivity : AppCompatActivity() {
       }
 
       AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-        MPVLib.command("multiply", "volume", "0.5")
+        MpvEngine.command("multiply", "volume", "0.5")
         restoreAudioFocus = {
-          MPVLib.command("multiply", "volume", "2")
+          MpvEngine.command("multiply", "volume", "2")
         }
       }
 
@@ -490,10 +532,10 @@ class PlayerActivity : AppCompatActivity() {
       serviceBound = true
 
       val title = fileName
-      val artist = MPVLib.getPropertyString("metadata/artist") ?: ""
+      val artist = MpvEngine.getPropertyString("metadata/artist") ?: ""
       boundService.setMediaInfo(title = title, artist = artist, thumbnail = null)
       lifecycleScope.launch(Dispatchers.IO) {
-        val thumbnail = runCatching { MPVLib.grabThumbnail(512) }.getOrNull()
+        val thumbnail = runCatching { MpvEngine.grabThumbnail(512) }.getOrNull()
         withContext(Dispatchers.Main) {
           if (serviceBound && mediaPlaybackService === boundService && thumbnail != null) {
             boundService.setMediaInfo(title = title, artist = artist, thumbnail = thumbnail)
@@ -526,8 +568,8 @@ class PlayerActivity : AppCompatActivity() {
   private fun setIntentExtras(extras: Bundle?) {
     if (extras == null) return
 
-    extras.getString("title")?.let { MPVLib.setPropertyString("force-media-title", it) }
-    MPVLib.setPropertyInt("time-pos", extras.getInt("position", 0) / 1000)
+    extras.getString("title")?.let { MpvEngine.setPropertyString("force-media-title", it) }
+    MpvEngine.setPropertyInt("time-pos", extras.getInt("position", 0) / 1000)
 
     // subtitles
     if (extras.containsKey("subs")) {
@@ -539,13 +581,13 @@ class PlayerActivity : AppCompatActivity() {
         val flag = if (subsToEnable.any { it == suburi }) "select" else "auto"
 
         Log.v(TAG, "Adding subtitles from intent extras: $subfile")
-        MPVLib.command("sub-add", subfile, flag)
+        MpvEngine.command("sub-add", subfile, flag)
       }
     }
 
     extras.getStringArray("headers")?.let { headers ->
       if (headers.size >= 2 && headers[0].startsWith("User-Agent", true)) {
-        MPVLib.setPropertyString("user-agent", headers[1])
+        MpvEngine.setPropertyString("user-agent", headers[1])
       }
       val headersString = headers.asSequence().drop(2).chunked(2)
         .filter { it.size == 2 }
@@ -553,7 +595,7 @@ class PlayerActivity : AppCompatActivity() {
         .map { "${it.key}: ${it.value.replace(",", "\\,")}" }
         .joinToString(",")
       if (headersString.isNotEmpty()) {
-        MPVLib.setPropertyString("http-header-fields", headersString)
+        MpvEngine.setPropertyString("http-header-fields", headersString)
       }
     }
   }
@@ -646,18 +688,28 @@ class PlayerActivity : AppCompatActivity() {
           setPictureInPictureParams(createPipParams())
         }
       }
+
+      "container-fps" -> {
+        lastContainerFps = value
+        updateEffectivePlaybackCadence()
+      }
+
+      "speed" -> {
+        lastPlaybackSpeed = value
+        updateEffectivePlaybackCadence()
+      }
     }
   }
 
   internal fun event(eventId: Int) {
     if (player.isExiting) return
     when (eventId) {
-      MPVLib.mpvEventId.MPV_EVENT_FILE_LOADED -> {
+      MPV.mpvEvent.MPV_EVENT_FILE_LOADED -> {
         fileName = getFileName(intent)
         setIntentExtras(intent.extras)
-        val mediaTitle = MPVLib.getPropertyString("media-title")
+        val mediaTitle = MpvEngine.getPropertyString("media-title")
         if (mediaTitle.isNullOrBlank() || mediaTitle.isDigitsOnly()) {
-          MPVLib.setPropertyString("media-title", fileName)
+          MpvEngine.setPropertyString("media-title", fileName)
         }
         lifecycleScope.launch(Dispatchers.IO) {
           loadVideoPlaybackState(fileName)
@@ -666,7 +718,12 @@ class PlayerActivity : AppCompatActivity() {
         viewModel.changeVideoAspect(playerPreferences.videoAspect.get())
       }
 
-      MPVLib.mpvEventId.MPV_EVENT_PLAYBACK_RESTART -> player.isExiting = false
+      MPV.mpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
+        player.isExiting = false
+        MpvEngine.getPropertyDouble("container-fps")?.let { lastContainerFps = it }
+        MpvEngine.getPropertyDouble("speed")?.let { lastPlaybackSpeed = it }
+        updateEffectivePlaybackCadence()
+      }
     }
   }
 
@@ -677,14 +734,14 @@ class PlayerActivity : AppCompatActivity() {
     val savePos = playerPreferences.savePositionOnQuit.get()
     val pos = viewModel.pos ?: 0
     val duration = viewModel.duration ?: 0
-    val playbackSpeed = MPVLib.getPropertyDouble("speed") ?: playerPreferences.defaultSpeed.get().toDouble()
+    val playbackSpeed = MpvEngine.getPropertyDouble("speed") ?: playerPreferences.defaultSpeed.get().toDouble()
     val sid = player.sid
-    val subDelay = ((MPVLib.getPropertyDouble("sub-delay") ?: 0.0) * 1000).toInt()
-    val subSpeed = MPVLib.getPropertyDouble("sub-speed") ?: 1.0
+    val subDelay = ((MpvEngine.getPropertyDouble("sub-delay") ?: 0.0) * 1000).toInt()
+    val subSpeed = MpvEngine.getPropertyDouble("sub-speed") ?: 1.0
     val secondarySid = player.secondarySid
-    val secondarySubDelay = ((MPVLib.getPropertyDouble("secondary-sub-delay") ?: 0.0) * 1000).toInt()
+    val secondarySubDelay = ((MpvEngine.getPropertyDouble("secondary-sub-delay") ?: 0.0) * 1000).toInt()
     val aid = player.aid
-    val audioDelay = ((MPVLib.getPropertyDouble("audio-delay") ?: 0.0) * 1000).toInt()
+    val audioDelay = ((MpvEngine.getPropertyDouble("audio-delay") ?: 0.0) * 1000).toInt()
 
     lifecycleScope.launch(Dispatchers.IO) {
       val oldState = playbackStateRepository.getVideoDataByTitle(mediaTitle)
@@ -723,15 +780,15 @@ class PlayerActivity : AppCompatActivity() {
       player.sid = it.sid
       player.secondarySid = it.secondarySid
       player.aid = it.aid
-      MPVLib.setPropertyDouble("sub-delay", subDelay)
-      MPVLib.setPropertyDouble("secondary-sub-delay", secondarySubDelay)
-      MPVLib.setPropertyDouble("speed", it.playbackSpeed)
-      MPVLib.setPropertyDouble("audio-delay", audioDelay)
+      MpvEngine.setPropertyDouble("sub-delay", subDelay)
+      MpvEngine.setPropertyDouble("secondary-sub-delay", secondarySubDelay)
+      MpvEngine.setPropertyDouble("speed", it.playbackSpeed)
+      MpvEngine.setPropertyDouble("audio-delay", audioDelay)
     }
     if (playerPreferences.savePositionOnQuit.get()) {
-      state?.lastPosition?.let { if (it != 0) MPVLib.setPropertyInt("time-pos", it) }
+      state?.lastPosition?.let { if (it != 0) MpvEngine.setPropertyInt("time-pos", it) }
     }
-    MPVLib.setPropertyDouble("sub-speed", state?.subSpeed ?: subtitlesPreferences.defaultSubSpeed.get().toDouble())
+    MpvEngine.setPropertyDouble("sub-speed", state?.subSpeed ?: subtitlesPreferences.defaultSubSpeed.get().toDouble())
   }
 
   private fun setReturnIntent() {
@@ -748,7 +805,7 @@ class PlayerActivity : AppCompatActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
 
-    getPlayableUri(intent)?.let { MPVLib.command("loadfile", it) }
+    getPlayableUri(intent)?.let { MpvEngine.command("loadfile", it) }
     setIntent(intent)
   }
 
@@ -756,7 +813,7 @@ class PlayerActivity : AppCompatActivity() {
   fun createPipParams(): PictureInPictureParams {
     val builder = PictureInPictureParams.Builder()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      builder.setTitle(MPVLib.getPropertyString("media-title") ?: fileName)
+      builder.setTitle(MpvEngine.getPropertyString("media-title") ?: fileName)
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       val autoEnter = playerPreferences.automaticallyEnterPip.get()
@@ -765,7 +822,7 @@ class PlayerActivity : AppCompatActivity() {
     }
     builder.setActions(createPipActions(this, viewModel.paused == true))
     builder.setSourceRectHint(pipRect)
-    val height = MPVLib.getPropertyInt("video-params/h") ?: 0
+    val height = MpvEngine.getPropertyInt("video-params/h") ?: 0
     val aspect = player.getVideoOutAspect() ?: 0.0
     if (height > 0 && aspect > 0.0) {
       val width = (height * aspect).toInt()
@@ -887,7 +944,7 @@ class PlayerActivity : AppCompatActivity() {
               }
 
               SingleActionGesture.Custom -> {
-                MPVLib.command("keypress", CustomKeyCodes.MediaPlay.keyCode)
+                MpvEngine.command("keypress", CustomKeyCodes.MediaPlay.keyCode)
               }
             }
           }
@@ -903,7 +960,7 @@ class PlayerActivity : AppCompatActivity() {
               }
 
               SingleActionGesture.Custom -> {
-                MPVLib.command("keypress", CustomKeyCodes.MediaPlay.keyCode)
+                MpvEngine.command("keypress", CustomKeyCodes.MediaPlay.keyCode)
               }
             }
           }
@@ -920,7 +977,7 @@ class PlayerActivity : AppCompatActivity() {
               }
 
               SingleActionGesture.Custom -> {
-                MPVLib.command("keypress", CustomKeyCodes.MediaPrevious.keyCode)
+                MpvEngine.command("keypress", CustomKeyCodes.MediaPrevious.keyCode)
               }
             }
           }
@@ -937,7 +994,7 @@ class PlayerActivity : AppCompatActivity() {
               }
 
               SingleActionGesture.Custom -> {
-                MPVLib.command("keypress", CustomKeyCodes.MediaNext.keyCode)
+                MpvEngine.command("keypress", CustomKeyCodes.MediaNext.keyCode)
               }
             }
           }

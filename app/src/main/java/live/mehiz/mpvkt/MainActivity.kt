@@ -125,12 +125,12 @@ class MainActivity : ComponentActivity() {
 
   @Composable
   fun Navigator() {
-    val backstack = rememberNavBackStack<Screen>(HomeScreen)
+    val backstack = rememberNavBackStack(HomeScreen)
     CompositionLocalProvider(LocalBackStack provides backstack) {
       NavDisplay(
         backStack = backstack,
         onBack = { backstack.removeLastOrNull() },
-        entryProvider = { route -> NavEntry(route) { (it as Screen).Content() } },
+        entryProvider = { route -> NavEntry(route) { (route as Screen).Content() } },
         popTransitionSpec = {
           fadeIn(animationSpec = tween(220)) +
             slideIn(animationSpec = tween(220)) { IntOffset(-it.width / 2, 0) } togetherWith

@@ -1,6 +1,5 @@
 package live.mehiz.mpvkt.preferences
 
-import live.mehiz.mpvkt.BuildConfig
 import live.mehiz.mpvkt.preferences.preference.PreferenceStore
 
 class AdvancedPreferences(preferenceStore: PreferenceStore) {
@@ -16,7 +15,7 @@ class AdvancedPreferences(preferenceStore: PreferenceStore) {
   )
   val inputConf = preferenceStore.getString("input.conf")
 
-  val verboseLogging = preferenceStore.getBoolean("verbose_logging", BuildConfig.BUILD_TYPE != "release")
+  val verboseLogging = preferenceStore.getBoolean("verbose_logging", false)
 
   val enabledStatisticsPage = preferenceStore.getInt("enabled_stats_page", 0)
 }

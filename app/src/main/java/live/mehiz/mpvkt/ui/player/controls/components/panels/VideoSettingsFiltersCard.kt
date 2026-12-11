@@ -17,13 +17,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import `is`.xyz.mpv.MPVLib
 import live.mehiz.mpvkt.R
 import live.mehiz.mpvkt.preferences.DecoderPreferences
 import live.mehiz.mpvkt.preferences.preference.collectAsState
 import live.mehiz.mpvkt.preferences.preference.deleteAndGet
 import live.mehiz.mpvkt.presentation.components.ExpandableCard
 import live.mehiz.mpvkt.presentation.components.SliderItem
+import live.mehiz.mpvkt.ui.player.Debanding
+import live.mehiz.mpvkt.ui.player.MpvEngine
 import live.mehiz.mpvkt.ui.player.VideoFilters
 import live.mehiz.mpvkt.ui.player.controls.CARDS_MAX_WIDTH
 import live.mehiz.mpvkt.ui.player.controls.panelCardsColors
@@ -59,9 +60,12 @@ fun VideoSettingsFiltersCard(
       Column {
         TextButton(
           onClick = {
-            MPVLib.setPropertyFloat("sharpen", decoderPreferences.sharpenFilter.deleteAndGet())
+            val resetSharpen = decoderPreferences.sharpenFilter.deleteAndGet()
+            MpvEngine.setPropertyFloat("sharpen", resetSharpen)
+            val canDumb = resetSharpen <= 0f && decoderPreferences.debanding.get() != Debanding.GPU
+            MpvEngine.setOptionString("gpu-dumb-mode", if (canDumb) "yes" else "no")
             VideoFilters.entries.forEach {
-              MPVLib.setPropertyInt(it.mpvProperty, it.preference(decoderPreferences).deleteAndGet())
+              MpvEngine.setPropertyInt(it.mpvProperty, it.preference(decoderPreferences).deleteAndGet())
             }
           },
         ) {
@@ -80,7 +84,9 @@ fun VideoSettingsFiltersCard(
           onChange = { raw ->
             val stepped = (raw * 20f).roundToInt() / 20f
             decoderPreferences.sharpenFilter.set(stepped)
-            MPVLib.setPropertyFloat("sharpen", stepped)
+            val canDumb = stepped <= 0f && decoderPreferences.debanding.get() != Debanding.GPU
+            MpvEngine.setOptionString("gpu-dumb-mode", if (canDumb) "yes" else "no")
+            MpvEngine.setPropertyFloat("sharpen", stepped)
           },
           max = 2f,
           min = 0f,
@@ -95,7 +101,7 @@ fun VideoSettingsFiltersCard(
             valueText = value.toString(),
             onChange = {
               filter.preference(decoderPreferences).set(it)
-              MPVLib.setPropertyInt(filter.mpvProperty, it)
+              MpvEngine.setPropertyInt(filter.mpvProperty, it)
             },
             max = 100,
             min = -100,

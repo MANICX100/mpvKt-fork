@@ -19,5 +19,5 @@ class DecoderPreferences(preferenceStore: PreferenceStore) {
   val gammaFilter = preferenceStore.getInt("filter_gamma")
   val contrastFilter = preferenceStore.getInt("filter_contrast")
   val hueFilter = preferenceStore.getInt("filter_hue")
-  val sharpenFilter = preferenceStore.getFloat("filter_sharpen", 0.75f)
+  val sharpenFilter = preferenceStore.getFloat("filter_sharpen", 0f)
 }

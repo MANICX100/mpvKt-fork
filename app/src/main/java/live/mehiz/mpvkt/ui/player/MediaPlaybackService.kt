@@ -22,14 +22,14 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.media.MediaBrowserServiceCompat
 import androidx.media.session.MediaButtonReceiver
-import `is`.xyz.mpv.MPVLib
+import `is`.xyz.mpv.MPV
 import `is`.xyz.mpv.MPVNode
 import live.mehiz.mpvkt.R
 import live.mehiz.mpvkt.preferences.GesturePreferences
 import org.koin.android.ext.android.inject
 
 @Suppress("TooManyFunctions")
-class MediaPlaybackService : MediaBrowserServiceCompat(), MPVLib.EventObserver {
+class MediaPlaybackService : MediaBrowserServiceCompat(), MPV.EventObserver {
   companion object {
     private const val NOTIFICATION_ID = 69420
     private const val NOTIFICATION_CHANNEL_ID = "mpvkt_playback_channel"
@@ -47,17 +47,17 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPVLib.EventObserver {
   private var mediaTitle = ""
   private var mediaArtist = ""
   private var positionMs: Long?
-    get() = MPVLib.getPropertyDouble("time-pos")?.times(1000L)?.toLong()
+    get() = MpvEngine.getPropertyDouble("time-pos")?.times(1000L)?.toLong()
     set(value) {
-      value?.let { MPVLib.command("seek", (it / 1000f).toString(), "absolute") }
+      value?.let { MpvEngine.command("seek", (it / 1000f).toString(), "absolute") }
     }
   private val durationMs: Long?
-    get() = (MPVLib.getPropertyDouble("duration")?.times(1000L))?.toLong()
+    get() = (MpvEngine.getPropertyDouble("duration")?.times(1000L))?.toLong()
   private val playbackSpeed: Float
-    get() = MPVLib.getPropertyDouble("speed")?.toFloat() ?: 1.0f
+    get() = MpvEngine.getPropertyDouble("speed")?.toFloat() ?: 1.0f
   private var paused: Boolean?
-    get() = MPVLib.getPropertyBoolean("pause")
-    set(value) = MPVLib.command("set", "pause", if (value == true) "yes" else "no")
+    get() = MpvEngine.getPropertyBoolean("pause")
+    set(value) = MpvEngine.command("set", "pause", if (value == true) "yes" else "no")
 
   private lateinit var mediaSession: MediaSessionCompat
   private lateinit var audioManager: AudioManager
@@ -109,7 +109,7 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPVLib.EventObserver {
   }
 
   @Suppress("EmptyFunctionBlock")
-  override fun event(eventId: Int) {
+  override fun event(eventId: Int, data: MPVNode) {
   }
 
   inner class MediaPlaybackBinder : Binder() {
@@ -122,15 +122,15 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPVLib.EventObserver {
     setupMediaSession()
 
     audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
-    MPVLib.addObserver(this)
+    MpvEngine.addObserver(this)
     mapOf(
-      "pause" to MPVLib.mpvFormat.MPV_FORMAT_FLAG,
-      "duration" to MPVLib.mpvFormat.MPV_FORMAT_DOUBLE,
-      "speed" to MPVLib.mpvFormat.MPV_FORMAT_DOUBLE,
-      "media-title" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
-      "metadata/artist" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
+      "pause" to MPV.mpvFormat.MPV_FORMAT_FLAG,
+      "duration" to MPV.mpvFormat.MPV_FORMAT_DOUBLE,
+      "speed" to MPV.mpvFormat.MPV_FORMAT_DOUBLE,
+      "media-title" to MPV.mpvFormat.MPV_FORMAT_STRING,
+      "metadata/artist" to MPV.mpvFormat.MPV_FORMAT_STRING,
     ).onEach {
-      MPVLib.observeProperty(it.key, it.value)
+      MpvEngine.observeProperty(it.key, it.value)
     }
 
     setupAudioFocus()
@@ -441,7 +441,7 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPVLib.EventObserver {
 
   override fun onDestroy() {
     try {
-      MPVLib.removeObserver(this)
+      MpvEngine.removeObserver(this)
       mediaSession.isActive = false
       mediaSession.release()
       abandonAudioFocus()

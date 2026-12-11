@@ -13,10 +13,11 @@
 [![Code Size](https://img.shields.io/github/languages/code-size/MANICX100/mpvKt-fork?style=for-the-badge)](https://github.com/MANICX100/mpvKt-fork)
 [![Repo Size](https://img.shields.io/github/repo-size/MANICX100/mpvKt-fork?style=for-the-badge)](https://github.com/MANICX100/mpvKt-fork)
 
-[![Android](https://img.shields.io/badge/Android-5.0%2B%20(API%2021%E2%80%9336)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com/)
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.2.20-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
+[![Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024%E2%80%9336)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com/)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.3.21-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
-[![libmpv](https://img.shields.io/badge/mpv--android--lib-0.1.9-5E2B97?style=for-the-badge&logo=mpv&logoColor=white)](https://github.com/mpv-android/mpv-android)
+[![libmpv](https://img.shields.io/badge/mpv--android--lib-0.2.2-5E2B97?style=for-the-badge&logo=mpv&logoColor=white)](https://github.com/mpv-android/mpv-android)
+[![Zig](https://img.shields.io/badge/Native-Zig%200.16.0-F7A41D?style=for-the-badge&logo=zig&logoColor=white)](https://ziglang.org/)
 [![JDK](https://img.shields.io/badge/JDK-21-ED8B00?style=for-the-badge&logo=openjdk&logoColor=white)](https://adoptium.net/)
 
 [![Zero-Copy MediaCodec](https://img.shields.io/badge/HW%20Decode-Zero--Copy%20MediaCodec-FF6F00?style=for-the-badge&logo=opengl&logoColor=white)](https://github.com/MANICX100/mpvKt-fork/releases/latest)
@@ -32,9 +33,10 @@ This is a fork of [abdallahmehiz/mpvKt](https://github.com/abdallahmehiz/mpvKt) 
 
 ## What's different
 
-- Zero-copy `MediaCodec` GPU decoding (`hwdec=mediacodec,mediacodec-copy`) with `vo=gpu`, app-internal GPU shader cache, and automatic copy fallback
-- Low-latency A/V sync & frame pacing tuned for high-speed playback (`1.1x` default, smooth up to `4x+`) and casting
-- GPU-accelerated Artificial Sharpness slider (default `0.75`, range `0.00–2.00`) in Decoder Settings and the in-player Video Filters panel
+- Upgraded `mpv-android-lib 0.2.2` (`mpv v0.42.0-dev`, `FFmpeg Lavc63`, `libplacebo v7.399.0`, `hwdec_aimagereader`) with native NDK `AMediaCodec` (`ndk_codec=1`, `operating_rate=240`) and zero-copy `vo=gpu` + `gpu-dumb-mode`
+- Zig native accelerator (`libmpvkt_native.so`) for zero-alloc hardware/SIMD probing, `PR_SET_TIMERSLACK=1`, Android ADPF performance hint sessions, and fast Linux FD/media path resolution
+- Ultra-smooth 4K high-bitrate frame pacing (`ao=opensles` monotonic clock, `swapchain-depth=3`, `vd-queue`, `audio-buffer=0.05`, `Surface.setFrameRate` & max LTPO refresh rate locking) tuned for `1.1x` default speed and smooth up to `3x+`
+- Optional GPU-accelerated Artificial Sharpness slider (default `0.00` for maximum 4K performance, range `0.00–2.00`) in Decoder Settings and the in-player Video Filters panel
 - Stable `gpu` video output (fixes the ~15-minute `gpu-next` `GL_OUT_OF_MEMORY` purple-screen bug)
 - Zero idle Compose recompositions and comprehensive resource/lifecycle leak fixes
 - Fixed subtitle picker UI bugs

@@ -42,11 +42,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.constraintlayout.compose.ConstraintLayout
-import `is`.xyz.mpv.MPVLib
 import kotlinx.coroutines.delay
 import live.mehiz.mpvkt.R
 import live.mehiz.mpvkt.preferences.SubtitlesPreferences
 import live.mehiz.mpvkt.presentation.components.OutlinedNumericChooser
+import live.mehiz.mpvkt.ui.player.MpvEngine
 import live.mehiz.mpvkt.ui.player.controls.CARDS_MAX_WIDTH
 import live.mehiz.mpvkt.ui.player.controls.panelCardsColors
 import live.mehiz.mpvkt.ui.theme.spacing
@@ -68,36 +68,37 @@ fun SubtitleDelayPanel(
     val delayControlCard = createRef()
 
     var affectedSubtitle by remember { mutableStateOf(SubtitleDelayType.Primary) }
-    val delay by MPVLib.propDouble["sub-delay"].collectAsState()
-    val delayInt by remember { derivedStateOf { (delay!! * 1000).toInt() } }
-    val secondaryDelay by MPVLib.propDouble["secondary-sub-delay"].collectAsState()
-    val secondaryDelayInt by remember { derivedStateOf { (secondaryDelay!! * 1000).toInt() } }
-    val speed by MPVLib.propFloat["sub-speed"].collectAsState()
+    val delay by MpvEngine.propDouble["sub-delay"].collectAsState()
+    val delayInt by remember { derivedStateOf { ((delay ?: 0.0) * 1000).toInt() } }
+    val secondaryDelay by MpvEngine.propDouble["secondary-sub-delay"].collectAsState()
+    val secondaryDelayInt by remember { derivedStateOf { ((secondaryDelay ?: 0.0) * 1000).toInt() } }
+    val speed by MpvEngine.propFloat["sub-speed"].collectAsState()
+    val resolvedSpeed = speed ?: 1f
     SubtitleDelayCard(
       delayMs = if (affectedSubtitle == SubtitleDelayType.Secondary) secondaryDelayInt else delayInt,
       onDelayChange = {
         when (affectedSubtitle) {
           SubtitleDelayType.Both -> {
-            MPVLib.setPropertyFloat("sub-delay", it / 1000f)
-            MPVLib.setPropertyFloat("secondary-sub-delay", it / 1000f)
+            MpvEngine.setPropertyFloat("sub-delay", it / 1000f)
+            MpvEngine.setPropertyFloat("secondary-sub-delay", it / 1000f)
           }
 
-          SubtitleDelayType.Primary -> MPVLib.setPropertyFloat("sub-delay", it / 1000f)
-          else -> MPVLib.setPropertyFloat("secondary-sub-delay", it / 1000f)
+          SubtitleDelayType.Primary -> MpvEngine.setPropertyFloat("sub-delay", it / 1000f)
+          else -> MpvEngine.setPropertyFloat("secondary-sub-delay", it / 1000f)
         }
       },
-      speed = speed!!,
-      onSpeedChange = { MPVLib.setPropertyFloat("sub-speed", round(it * 1000) / 1000f) },
+      speed = resolvedSpeed,
+      onSpeedChange = { MpvEngine.setPropertyFloat("sub-speed", round(it * 1000) / 1000f) },
       affectedSubtitle = affectedSubtitle,
       onTypeChange = { affectedSubtitle = it },
       onApply = {
         preferences.defaultSubDelay.set(delayInt)
-        if (speed!! in 0.1f..10f) preferences.defaultSubSpeed.set(speed!!)
+        if (resolvedSpeed in 0.1f..10f) preferences.defaultSubSpeed.set(resolvedSpeed)
       },
       onReset = {
-        MPVLib.setPropertyFloat("sub-delay", preferences.defaultSubDelay.get() / 1000f)
-        MPVLib.setPropertyFloat("secondary-sub-delay", preferences.defaultSecondarySubDelay.get() / 1000f)
-        MPVLib.setPropertyFloat("sub-speed", preferences.defaultSubSpeed.get())
+        MpvEngine.setPropertyFloat("sub-delay", preferences.defaultSubDelay.get() / 1000f)
+        MpvEngine.setPropertyFloat("secondary-sub-delay", preferences.defaultSecondarySubDelay.get() / 1000f)
+        MpvEngine.setPropertyFloat("sub-speed", preferences.defaultSubSpeed.get())
       },
       onClose = onDismissRequest,
       modifier = Modifier.constrainAs(delayControlCard) {

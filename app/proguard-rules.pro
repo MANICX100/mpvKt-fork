@@ -20,4 +20,7 @@
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
 -dontobfuscate
--keep,allowoptimization class is.xyz.mpv.** { public protected *; }
+-keep class is.xyz.mpv.** { *; }
+-keep class live.mehiz.mpvkt.util.NativePerfBridge {
+    native <methods>;
+}

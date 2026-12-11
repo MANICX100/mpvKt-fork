@@ -52,7 +52,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import `is`.xyz.mpv.MPVLib
 import kotlinx.collections.immutable.ImmutableList
 import live.mehiz.mpvkt.R
 import live.mehiz.mpvkt.database.entities.CustomButtonEntity
@@ -62,6 +61,7 @@ import live.mehiz.mpvkt.preferences.AudioPreferences
 import live.mehiz.mpvkt.preferences.PlayerPreferences
 import live.mehiz.mpvkt.preferences.preference.collectAsState
 import live.mehiz.mpvkt.presentation.components.PlayerSheet
+import live.mehiz.mpvkt.ui.player.MpvEngine
 import live.mehiz.mpvkt.ui.player.execute
 import live.mehiz.mpvkt.ui.player.executeLongClick
 import live.mehiz.mpvkt.ui.theme.spacing
@@ -168,8 +168,10 @@ fun MoreSheet(
               )
             },
             onClick = {
-              if ((page == 0) xor (statisticsPage == 0)) MPVLib.command("script-binding", "stats/display-stats-toggle")
-              if (page != 0) MPVLib.command("script-binding", "stats/display-page-$page")
+              if ((page == 0) xor (statisticsPage == 0)) {
+                MpvEngine.command("script-binding", "stats/display-stats-toggle")
+              }
+              if (page != 0) MpvEngine.command("script-binding", "stats/display-page-$page")
               advancedPreferences.enabledStatisticsPage.set(page)
             },
             selected = statisticsPage == page,
@@ -220,11 +222,11 @@ fun MoreSheet(
             onClick = {
               audioPreferences.audioChannels.set(it)
               if (it == AudioChannels.ReverseStereo) {
-                MPVLib.setPropertyString(AudioChannels.AutoSafe.property, AudioChannels.AutoSafe.value)
+                MpvEngine.setPropertyString(AudioChannels.AutoSafe.property, AudioChannels.AutoSafe.value)
               } else {
-                MPVLib.setPropertyString(AudioChannels.ReverseStereo.property, "")
+                MpvEngine.setPropertyString(AudioChannels.ReverseStereo.property, "")
               }
-              MPVLib.setPropertyString(it.property, it.value)
+              MpvEngine.setPropertyString(it.property, it.value)
             },
             label = { Text(text = stringResource(id = it.title)) },
           )

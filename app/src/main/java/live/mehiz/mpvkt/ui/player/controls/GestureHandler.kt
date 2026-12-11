@@ -39,7 +39,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
-import `is`.xyz.mpv.MPVLib
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -48,6 +47,7 @@ import live.mehiz.mpvkt.preferences.AudioPreferences
 import live.mehiz.mpvkt.preferences.PlayerPreferences
 import live.mehiz.mpvkt.presentation.components.LeftSideOvalShape
 import live.mehiz.mpvkt.presentation.components.RightSideOvalShape
+import live.mehiz.mpvkt.ui.player.MpvEngine
 import live.mehiz.mpvkt.ui.player.Panels
 import live.mehiz.mpvkt.ui.player.PlayerUpdates
 import live.mehiz.mpvkt.ui.player.PlayerViewModel
@@ -85,7 +85,7 @@ fun GestureHandler(
       .fillMaxSize()
       .windowInsetsPadding(WindowInsets.safeGestures)
       .pointerInput(Unit) {
-        var originalSpeed = MPVLib.getPropertyFloat("speed") ?: 1f
+        var originalSpeed = MpvEngine.getPropertyFloat("speed") ?: 1f
         detectTapGestures(
           onTap = {
             if (viewModel.controlsShown.value) viewModel.hideControls() else viewModel.showControls()
@@ -128,7 +128,7 @@ fun GestureHandler(
             tryAwaitRelease()
             if (isLongPressing) {
               isLongPressing = false
-              MPVLib.setPropertyFloat("speed", originalSpeed)
+              MpvEngine.setPropertyFloat("speed", originalSpeed)
               viewModel.playerUpdate.update { PlayerUpdates.None }
             }
             interactionSource.emit(PressInteraction.Release(press))
@@ -137,10 +137,10 @@ fun GestureHandler(
             val multipleSpeedGesture = playerPreferences.holdForMultipleSpeed.get()
             if (multipleSpeedGesture == 0f || viewModel.areControlsLocked.value) return@detectTapGestures
             if (!isLongPressing && viewModel.paused == false) {
-              originalSpeed = MPVLib.getPropertyFloat("speed") ?: return@detectTapGestures
+              originalSpeed = MpvEngine.getPropertyFloat("speed") ?: return@detectTapGestures
               haptics.performHapticFeedback(HapticFeedbackType.LongPress)
               isLongPressing = true
-              MPVLib.setPropertyFloat("speed", multipleSpeedGesture)
+              MpvEngine.setPropertyFloat("speed", multipleSpeedGesture)
               viewModel.playerUpdate.update { PlayerUpdates.MultipleSpeed }
             }
           },
@@ -196,7 +196,7 @@ fun GestureHandler(
         var startingY = 0f
         var mpvVolumeStartingY = 0f
         var originalVolume = viewModel.currentVolume.value
-        var originalMPVVolume = MPVLib.getPropertyInt("volume")
+        var originalMPVVolume = MpvEngine.getPropertyInt("volume")
         var originalBrightness = viewModel.currentBrightness.value
         val brightnessGestureSens = 0.001f
         val volumeGestureSens = 0.03f
@@ -204,13 +204,13 @@ fun GestureHandler(
         val volumeBoostingCap = audioPreferences.volumeBoostCap.get()
         val isIncreasingVolumeBoost: (Float) -> Boolean = {
           val curVol = viewModel.currentVolume.value
-          val curMpvVol = MPVLib.getPropertyInt("volume") ?: 100
+          val curMpvVol = MpvEngine.getPropertyInt("volume") ?: 100
           volumeBoostingCap > 0 && curVol == viewModel.maxVolume &&
             curMpvVol - 100 < volumeBoostingCap && it < 0
         }
         val isDecreasingVolumeBoost: (Float) -> Boolean = {
           val curVol = viewModel.currentVolume.value
-          val curMpvVol = MPVLib.getPropertyInt("volume") ?: 100
+          val curMpvVol = MpvEngine.getPropertyInt("volume") ?: 100
           volumeBoostingCap > 0 && curVol == viewModel.maxVolume &&
             curMpvVol - 100 in 1..volumeBoostingCap && it > 0
         }
@@ -220,7 +220,7 @@ fun GestureHandler(
             startingY = 0f
             mpvVolumeStartingY = 0f
             originalVolume = viewModel.currentVolume.value
-            originalMPVVolume = MPVLib.getPropertyInt("volume")
+            originalMPVVolume = MpvEngine.getPropertyInt("volume")
             originalBrightness = viewModel.currentBrightness.value
           },
         ) { change, amount ->
@@ -244,7 +244,7 @@ fun GestureHandler(
             } else {
               if (startingY == 0f) {
                 mpvVolumeStartingY = 0f
-                originalMPVVolume = MPVLib.getPropertyInt("volume")
+                originalMPVVolume = MpvEngine.getPropertyInt("volume")
                 startingY = change.position.y
               }
               viewModel.changeVolumeTo(
