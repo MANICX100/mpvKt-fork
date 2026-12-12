@@ -206,7 +206,10 @@ class MPVView(context: Context, attributes: AttributeSet? = null) : BaseMPVView(
     mpv.setOptionString("gpu-shader-cache", "yes")
     mpv.setOptionString("gpu-shader-cache-dir", ConfigDirs.shaderCachePath(context))
     mpv.setOptionString("fbo-format", "rgba8")
-    mpv.setOptionString("swapchain-depth", "3")
+    mpv.setOptionString("swapchain-depth", "2")
+    // Let mpv pace frames against audio. Waiting for every display refresh
+    // here can block decoding when playback outruns the panel.
+    mpv.setOptionString("opengl-swapinterval", "0")
     mpv.setOptionString("gpu-dumb-mode", if (canUseDumbMode) "yes" else "no")
     mpv.setOptionString("scale", "bilinear")
     mpv.setOptionString("dscale", "bilinear")
@@ -226,6 +229,10 @@ class MPVView(context: Context, attributes: AttributeSet? = null) : BaseMPVView(
     mpv.setOptionString("video-sync", "audio")
     // Follow the reported audio clock directly, including after startup and seeks.
     mpv.setOptionString("autosync", "0")
+    // Keep samples queued at the old speed short. OpenSL ES sizes its
+    // callback independently of the mpv audio buffer.
+    mpv.setOptionString("opensles-buffer-size-in-ms", "100")
+    mpv.setOptionString("opensles-frames-per-enqueue", "2400")
     mpv.setOptionString("audio-buffer", "0.05")
     mpv.setOptionString("initial-audio-sync", "yes")
     // Wait for the first rendered frame before starting the audio clock.
@@ -323,7 +330,7 @@ class MPVView(context: Context, attributes: AttributeSet? = null) : BaseMPVView(
   private fun setupAudioOptions() {
     mpv.setOptionString("alang", audioPreferences.preferredLanguages.get())
     mpv.setOptionString("audio-delay", (audioPreferences.defaultAudioDelay.get() / 1000.0).toString())
-    mpv.setOptionString("audio-pitch-correction", audioPreferences.audioPitchCorrection.get().toString())
+    mpv.setOptionString("audio-pitch-correction", if (audioPreferences.audioPitchCorrection.get()) "yes" else "no")
     mpv.setOptionString("volume-max", (audioPreferences.volumeBoostCap.get() + 100).toString())
   }
 

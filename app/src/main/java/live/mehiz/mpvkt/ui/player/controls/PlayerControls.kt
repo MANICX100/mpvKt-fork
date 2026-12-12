@@ -463,9 +463,11 @@ fun PlayerControls(
                 currentChapter = chapters.getOrNull(currentChapter ?: 0),
                 onLockControls = viewModel::lockControls,
                 onCycleRotation = viewModel::cycleScreenRotations,
-                onPlaybackSpeedChange = {
-                  MpvEngine.setPropertyFloat("speed", it)
-                  playerPreferences.defaultSpeed.set(it)
+                onCycleSpeed = {
+                  val current = MpvEngine.getPropertyFloat("speed") ?: 1f
+                  val presets = playerPreferences.speedPresets.get().sortedSpeeds()
+                  val next = presets.firstOrNull { it > current } ?: presets.firstOrNull() ?: 1f
+                  MpvEngine.setPropertyFloat("speed", next)
                 },
                 onOpenSheet = onOpenSheet,
               )
@@ -594,6 +596,9 @@ private fun DoubleTapSeekOverlay(
   )
 }
 
+private fun Set<String>.sortedSpeeds() =
+  mapNotNull { it.toFloatOrNull()?.takeIf { speed -> speed in 0.01f..6f } }.distinct().sorted()
+
 @Composable
 @Suppress("ViewModelForwarding")
 private fun PlayerSheetsHost(
@@ -614,9 +619,7 @@ private fun PlayerSheetsHost(
   val playbackSpeed by MpvEngine.propFloat["speed"].collectAsState()
   val sleepTimerTimeRemaining by viewModel.remainingTime.collectAsState()
   val speedPresets by playerPreferences.speedPresets.collectAsState()
-  val sortedSpeedPresets = remember(speedPresets) {
-    speedPresets.mapNotNull { it.toFloatOrNull() }.sorted()
-  }
+  val sortedSpeedPresets = remember(speedPresets) { speedPresets.sortedSpeeds() }
   val customButtons by viewModel.customButtons.collectAsState()
   val buttonsList = remember(customButtons) { customButtons.getButtons().toImmutableList() }
 

@@ -33,3 +33,48 @@ Recheck the saved log with `mawk -f tools/playback-stress.mawk mpvkt-stress.*/pl
 A zero count covers mpv's decoder and video output. Android may still repeat a frame on screen, for example when the refresh clock runs slightly faster than the video. Sampled A/V error measures mpv's internal timing. To verify physical speaker, Bluetooth or display latency, record the flashes and tones together with a calibrated external capture device.
 
 At 1.1×, a 60 fps source requires 66 presentations per second. Android can decline a higher refresh rate even if the panel supports it. The player keeps late-frame recovery enabled so audio and video can catch up under load.
+
+## Playback speeds
+
+Choose a local MP4 with audio and at least 60 seconds of video. With the same physical device selected as above, look up the file's MediaStore ID and pass that number to the rate test.
+
+```sh
+adb shell content query --uri content://media/external/video/media --projection _id:_display_name
+bash tools/playback-rates.sh MEDIASTORE_VIDEO_ID
+```
+
+The test force-stops the preview app between runs. Each launch starts at zero and requests a speed with the float intent extra `playback_speed`. The script saves about 12 seconds of samples per rate. It reports peak absolute mpv A/V error in media time and the equivalent elapsed time (error divided by the sampled speed). A nonzero exit flags an incomplete run, unexpected settings, a rate reduction, decoder or output drops, or an elapsed error above 16.67 ms. A sample cannot capture every transient.
+
+For example, to check a saved run again, use `mawk -v target=4 -f tools/playback-rates.mawk RUN_DIRECTORY/4.log`. Output drops include frames skipped to keep pace with the audio clock. The checker retains counts across counter resets after a seek.
+
+At speeds above 1×, if video lag exceeds 35 ms in elapsed time and continues to grow or stays there on the next check, playback can slow by 25%, rounded down to a quarter step with a 1× floor. This can repeat. On seekable local media, the player seeks to the current audio position to flush stale frames. Expect a brief pause when this happens. The original speed is retained for resume, and the global default stays unchanged. A fast change from a high rate to slow motion can also cause a short timing spike as queued audio drains.
+
+### Version 9 measurements
+
+The Xiaomi M154FF (Android 17, ARM64) played generated H.264 High clips with moving patterns, B-frames and stereo AAC via MediaStore. The video tracks averaged 87.5 Mb/s at 4K24 and 121.4 Mb/s at 4K60. Each cell below shows **mpv video output drops / peak A/V error in elapsed milliseconds** during one 12-second launch. Both series reported zero decoder drops. Both series failed the strict zero-drop check.
+
+| Requested | 4K24 | 4K60 |
+| --- | ---: | ---: |
+| 1× | 0 / 0.057 | 0 / 0.032 |
+| 1.1× | 0 / 0.041 | 0 / 0.066 |
+| 2× | 0 / 0.078 | 0 / 0.121 |
+| 2.5× | 0 / 0.122 | 3 / 0.068 |
+| 3× | 1 / 0.008 | 2 / 0.056 |
+| 4× | 75 / 21.868 | 77 / 46.923, reduced to 3× |
+
+The 4K24 clip also played through all 96 seconds at 4×. Android SurfaceFlinger recorded a 16.6 ms 95th percentile presentation interval and a 49.9 ms maximum after the first two seconds. The player reported 189 output drops. The 4K60 clip requires 240 decoded frames per second at 4×. The phone could not sustain that rate. Android often switched from 120 Hz to 60 Hz. With asynchronous OpenGL submission, Android can discard buffers after mpv hands them off. A low mpv drop count cannot establish how many unique frames reached the screen.
+
+The 96-second 1080p60 clip (54.3 Mb/s H.264 with stereo AAC) held 4× to the end with zero reported decoder drops, seven output drops and 0.07 ms peak elapsed A/V error. The 95th percentile Android presentation interval was 16.6 ms.
+
+### Same-device player comparison
+
+These are single-run observations with diagnostic logging disabled. Each player opened the same MediaStore URI at 1× with a cold process. Frame rates use unique SurfaceFlinger presentation timestamps after excluding the first two seconds. PSS is the mean of two Android memory samples five seconds apart. CPU ticks are the difference in the app process's user and system CPU counters over that interval. Launch time is Android's activity TotalTime, which can precede the first video frame.
+
+| Player | 4K24 fps | 4K24 PSS (MiB) | 4K60 fps | 4K60 PSS (MiB) | 4K60 CPU ticks | 4K60 launch (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [mpv-android 2026-09-17](https://github.com/mpv-android/mpv-android/releases/tag/2026-09-17) | 23.98 | 275 | 59.95 | 263 | 109 | 126 |
+| [VLC 3.7.1](https://get.videolan.org/vlc-android/3.7.1/) | 23.95 | 120 | 59.96 | 134 | 86 | 158 |
+| Fork v8 | 23.97 | 430 | 59.96 | 422 | 120 | 174 |
+| Fork v9 | 23.97 | 185 | 59.97 | 174 | 111 | 128 |
+
+Normal-speed presentation rates were effectively tied. VLC used the least memory and CPU. At 4× on 4K24, the fork averaged 61.85 presentations/s and stock mpv averaged 9.10. VLC logged late pictures and returned only 0.22 seconds of usable presentation timestamps, too little for a comparison. The fork launched at 4× with diagnostics enabled. The other players switched to 4× by keyboard shortcut after launch, confirmed via Android media sessions. The trials used different sampling durations and the other players did not expose equivalent A/V error counters. Results can vary with device, thermal conditions, display policy and input file.

@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import live.mehiz.mpvkt.BuildConfig
+import live.mehiz.mpvkt.R
 import live.mehiz.mpvkt.database.entities.CustomButtonEntity
 import live.mehiz.mpvkt.database.entities.PlaybackStateEntity
 import live.mehiz.mpvkt.domain.playbackstate.repository.PlaybackStateRepository
@@ -107,6 +108,11 @@ class PlayerActivity : ComponentActivity() {
   private var restoreJob: Job? = null
   private var lastContainerFps = 0.0
   private var lastPlaybackSpeed = 1.0
+  private var localPlayback = false
+  private var speedMonitor: Job? = null
+  private var playbackPaused = true
+  private var reducedSpeed: Double? = null
+  private var originalSpeed: Double? = null
 
   private var audioFocusRequest: AudioFocusRequestCompat? = null
   private var wasPausedBeforeFocusLoss: Boolean? = null
@@ -152,7 +158,7 @@ class PlayerActivity : ComponentActivity() {
       }
     }
     getPlayableUri(intent)?.let {
-      configureFileCache(it)
+      configurePlayback(it)
       player.playFile(it)
     }
     setOrientation()
@@ -181,11 +187,73 @@ class PlayerActivity : ComponentActivity() {
     return if (uri?.startsWith("content://") == true) uri.toUri().openContentFd(this) else uri
   }
 
-  private fun configureFileCache(path: String) {
-    // Android's emulated storage can be classified as remote by mpv. Keep
-    // threaded readahead but avoid a second large packet cache for local files.
-    val local = path.startsWith("/storage/emulated/") || path.startsWith("/sdcard/")
-    MpvEngine.setPropertyString("cache", if (local) "no" else "auto")
+  private fun configurePlayback(path: String) {
+    speedMonitor?.cancel()
+    reducedSpeed = null
+    originalSpeed = null
+    // MediaStore can expose local media through an fd or a per-user mount.
+    // Keep network buffering for arbitrary providers, including cloud pickers.
+    val uri = intent.data
+    localPlayback = path.startsWith("/storage/emulated/") || path.startsWith("/sdcard/") ||
+      (uri?.authority == MediaStore.AUTHORITY && uri.pathSegments.getOrNull(1) in listOf("video", "audio", "file"))
+    MpvEngine.setPropertyString("cache", if (localPlayback) "no" else "auto")
+    val speed = requestedSpeed() ?: playerPreferences.defaultSpeed.get().toDouble()
+    if (MpvEngine.getPropertyDouble("speed") != speed) MpvEngine.setPropertyDouble("speed", speed)
+    updateReadahead(speed)
+  }
+
+  // mpv measures readahead in media seconds. Preserve a second of local
+  // playback at higher speeds without allocating four seconds at normal speed.
+  private fun updateReadahead(speed: Double) {
+    val seconds = if (localPlayback) speed.coerceIn(1.0, 6.0) else 3.0
+    MpvEngine.setPropertyDouble("demuxer-readahead-secs", seconds)
+  }
+
+  private fun requestedSpeed(): Double? =
+    intent.getFloatExtra("playback_speed", Float.NaN).takeIf { it in 0.25f..6f }?.toDouble()
+
+  // Dropping late output frames cannot help when the decoder itself falls behind.
+  // Check media-time error in wall-clock units, and ignore isolated clock jumps.
+  private fun monitorSpeed(speed: Double) {
+    speedMonitor?.cancel()
+    if (speed != reducedSpeed) {
+      reducedSpeed = null
+      originalSpeed = null
+    }
+    if (speed <= 1.0 || playbackPaused) return
+    speedMonitor = lifecycleScope.launch {
+      var previousLag = 0.0
+      if (reducedSpeed != null) delay(600)
+      while (!player.isExiting) {
+        delay(if (speed >= 3.0) 50L else 100L)
+        val lag = (MpvEngine.getPropertyDouble("avsync") ?: 0.0) / speed
+        // A speed change can produce a large but shrinking error as queued audio drains.
+        if (previousLag > 0.035 && lag >= previousLag && canReduceSpeed(speed)) {
+          reduceSpeed(speed)
+          break
+        }
+        previousLag = lag
+      }
+    }
+  }
+
+  private fun canReduceSpeed(speed: Double): Boolean =
+    MpvEngine.getPropertyBoolean("seeking") == false &&
+      MpvEngine.getPropertyBoolean("paused-for-cache") != true &&
+      MpvEngine.getPropertyDouble("speed") == speed
+
+  private fun reduceSpeed(speed: Double) {
+    // Leave 25% decoding headroom, rounding down to a quarter-speed step.
+    val next = (speed * 3).toInt().coerceAtLeast(4) / 4.0
+    if (originalSpeed == null) originalSpeed = speed
+    reducedSpeed = next
+    val audioPosition = MpvEngine.getPropertyDouble("audio-pts")?.takeIf { it.isFinite() && it >= 0.0 }
+    MpvEngine.setPropertyDouble("speed", next)
+    // Flush frames queued at the old speed. Never seek a live stream.
+    if (localPlayback && audioPosition != null && MpvEngine.getPropertyBoolean("seekable") == true) {
+      MpvEngine.command("seek", audioPosition.toString(), "absolute+exact")
+    }
+    viewModel.playerUpdate.value = PlayerUpdates.ShowText(getString(R.string.speed_reduced_for_sync, next))
   }
 
   override fun onDestroy() {
@@ -705,6 +773,10 @@ class PlayerActivity : ComponentActivity() {
 
   internal fun onObserverEvent(property: String, value: Boolean) {
     if (player.isExiting) return
+    if (property == "pause") {
+      playbackPaused = value
+      if (value) speedMonitor?.cancel() else monitorSpeed(lastPlaybackSpeed)
+    }
     when (property) {
       "pause" if value -> window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
       "pause" -> window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -736,6 +808,8 @@ class PlayerActivity : ComponentActivity() {
 
       "speed" -> {
         lastPlaybackSpeed = value
+        monitorSpeed(value)
+        if (localPlayback) updateReadahead(value)
         updateEffectivePlaybackCadence()
       }
     }
@@ -763,6 +837,7 @@ class PlayerActivity : ComponentActivity() {
         player.isExiting = false
         MpvEngine.getPropertyDouble("container-fps")?.let { lastContainerFps = it }
         MpvEngine.getPropertyDouble("speed")?.let { lastPlaybackSpeed = it }
+        monitorSpeed(lastPlaybackSpeed)
         updateEffectivePlaybackCadence()
         lifecycleScope.launch(Dispatchers.Default) {
           // Never pass a closed ADPF session to the worker during teardown.
@@ -774,6 +849,11 @@ class PlayerActivity : ComponentActivity() {
     }
   }
 
+  private fun speedToSave(): Double {
+    val current = MpvEngine.getPropertyDouble("speed") ?: playerPreferences.defaultSpeed.get().toDouble()
+    return originalSpeed?.takeIf { current == reducedSpeed } ?: current
+  }
+
   private fun saveVideoPlaybackState(mediaTitle: String) {
     if (mediaTitle.isBlank() || player.isExiting) return
     // Snapshot mpv properties synchronously on the main thread before IO dispatch
@@ -781,7 +861,7 @@ class PlayerActivity : ComponentActivity() {
     val savePos = playerPreferences.savePositionOnQuit.get()
     val pos = viewModel.pos ?: 0
     val duration = viewModel.duration ?: 0
-    val playbackSpeed = MpvEngine.getPropertyDouble("speed") ?: playerPreferences.defaultSpeed.get().toDouble()
+    val playbackSpeed = speedToSave()
     val sid = player.sid
     val subDelay = ((MpvEngine.getPropertyDouble("sub-delay") ?: 0.0) * 1000).toInt()
     val subSpeed = MpvEngine.getPropertyDouble("sub-speed") ?: 1.0
@@ -829,7 +909,7 @@ class PlayerActivity : ComponentActivity() {
       player.aid = it.aid
       MpvEngine.setPropertyDouble("sub-delay", subDelay)
       MpvEngine.setPropertyDouble("secondary-sub-delay", secondarySubDelay)
-      MpvEngine.setPropertyDouble("speed", it.playbackSpeed)
+      if (requestedSpeed() == null) MpvEngine.setPropertyDouble("speed", it.playbackSpeed)
     }
     // mpv retains the previous file's offset when loading another file in this activity.
     if (MpvEngine.getPropertyDouble("audio-delay") != audioDelay) {
@@ -858,7 +938,7 @@ class PlayerActivity : ComponentActivity() {
     getPlayableUri(intent)?.let {
       restoreJob?.cancel()
       setIntent(intent)
-      configureFileCache(it)
+      configurePlayback(it)
       MpvEngine.command("loadfile", it)
     }
   }
@@ -991,6 +1071,10 @@ class PlayerActivity : ComponentActivity() {
     mediaSession = MediaSession(this, "PlayerActivity").apply {
       setCallback(
         object : MediaSession.Callback() {
+          override fun onSetPlaybackSpeed(speed: Float) {
+            if (speed in 0.25f..6f) MpvEngine.setPropertyFloat("speed", speed)
+          }
+
           override fun onPlay() {
             when (playAction) {
               SingleActionGesture.None -> {}
@@ -1071,7 +1155,8 @@ class PlayerActivity : ComponentActivity() {
               PlaybackState.ACTION_PAUSE or
               PlaybackState.ACTION_STOP or
               PlaybackState.ACTION_SKIP_TO_PREVIOUS or
-              PlaybackState.ACTION_SKIP_TO_NEXT,
+              PlaybackState.ACTION_SKIP_TO_NEXT or
+              (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) PlaybackState.ACTION_SET_PLAYBACK_SPEED else 0L),
           )
           .build(),
       )

@@ -209,6 +209,10 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPV.EventObserver {
             seekBackward()
           }
 
+          override fun onSetPlaybackSpeed(speed: Float) {
+            if (speed in 0.25f..6f) MpvEngine.setPropertyFloat("speed", speed)
+          }
+
           override fun onSeekTo(pos: Long) {
             positionMs = pos
             updatePlaybackState()
@@ -234,7 +238,7 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPV.EventObserver {
       PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
       PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
       PlaybackStateCompat.ACTION_STOP or
-      PlaybackStateCompat.ACTION_SEEK_TO
+      PlaybackStateCompat.ACTION_SEEK_TO or PlaybackStateCompat.ACTION_SET_PLAYBACK_SPEED
   }
 
   private fun setupAudioFocus() {
