@@ -56,7 +56,7 @@ fun SubtitlesSheet(
     track = { track ->
       SubtitleTrackRow(
         title = getTrackTitle(track),
-        selected = track.mainSelection?.toInt() ?: -1,
+        selected = track.mainSelection,
         onClick = { onSelect(track.id) },
       )
     },

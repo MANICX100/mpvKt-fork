@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -38,10 +39,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.constraintlayout.compose.ConstraintLayout
 import kotlinx.coroutines.delay
 import live.mehiz.mpvkt.R
 import live.mehiz.mpvkt.preferences.SubtitlesPreferences
@@ -60,13 +61,11 @@ fun SubtitleDelayPanel(
 ) {
   val preferences = koinInject<SubtitlesPreferences>()
 
-  ConstraintLayout(
+  Box(
     modifier = modifier
       .fillMaxSize()
       .padding(MaterialTheme.spacing.medium),
   ) {
-    val delayControlCard = createRef()
-
     var affectedSubtitle by remember { mutableStateOf(SubtitleDelayType.Primary) }
     val delay by MpvEngine.propDouble["sub-delay"].collectAsState()
     val delayInt by remember { derivedStateOf { ((delay ?: 0.0) * 1000).toInt() } }
@@ -101,10 +100,7 @@ fun SubtitleDelayPanel(
         MpvEngine.setPropertyFloat("sub-speed", preferences.defaultSubSpeed.get())
       },
       onClose = onDismissRequest,
-      modifier = Modifier.constrainAs(delayControlCard) {
-        linkTo(parent.top, parent.bottom, bias = 0.8f)
-        end.linkTo(parent.end)
-      },
+      modifier = Modifier.align(BiasAlignment(1f, 0.6f)),
     )
   }
 }

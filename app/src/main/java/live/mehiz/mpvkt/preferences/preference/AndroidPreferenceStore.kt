@@ -2,7 +2,6 @@ package live.mehiz.mpvkt.preferences.preference
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.preference.PreferenceManager
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -17,7 +16,10 @@ import live.mehiz.mpvkt.preferences.preference.AndroidPreference.StringSetPrimit
 
 class AndroidPreferenceStore(
   context: Context,
-  private val sharedPreferences: SharedPreferences = PreferenceManager.getDefaultSharedPreferences(context),
+  private val sharedPreferences: SharedPreferences = context.getSharedPreferences(
+    "${context.packageName}_preferences",
+    Context.MODE_PRIVATE,
+  ),
 ) : PreferenceStore {
 
   private val _keyFlow = MutableSharedFlow<String?>(

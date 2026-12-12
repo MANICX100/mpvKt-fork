@@ -39,6 +39,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import live.mehiz.mpvkt.util.DirEntryItem
+import live.mehiz.mpvkt.util.NativePerfBridge
 import java.io.File
 
 /**
@@ -59,10 +61,10 @@ fun BasicFilePicker(
       android.os.Environment.getExternalStorageDirectory().absolutePath,
     )
   }
-  var files by remember { mutableStateOf<List<File>>(emptyList()) }
+  var files by remember { mutableStateOf<List<DirEntryItem>>(emptyList()) }
 
   LaunchedEffect(currentPath) {
-    files = withContext(Dispatchers.IO) { listFiles(currentPath) }
+    files = withContext(Dispatchers.IO) { NativePerfBridge.listDirectory(currentPath).orEmpty() }
   }
 
   // Launcher for external file picker
@@ -141,15 +143,15 @@ fun BasicFilePicker(
       LazyColumn(
         modifier = Modifier.fillMaxWidth(),
       ) {
-        items(files, key = { it.absolutePath }) { file ->
+        items(files, key = { it.fullPath }) { entry ->
           Row(
             modifier = Modifier
               .fillMaxWidth()
               .clickable {
-                if (file.isDirectory) {
-                  currentPath = file.absolutePath
+                if (entry.isDirectory) {
+                  currentPath = entry.fullPath
                 } else {
-                  onSelectFile(Uri.fromFile(file))
+                  onSelectFile(Uri.fromFile(File(entry.fullPath)))
                 }
               }
               .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -157,17 +159,17 @@ fun BasicFilePicker(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
           ) {
             Icon(
-              imageVector = if (file.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
+              imageVector = if (entry.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
               contentDescription = null,
               modifier = Modifier.size(24.dp),
-              tint = if (file.isDirectory) {
+              tint = if (entry.isDirectory) {
                 MaterialTheme.colorScheme.primary
               } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
               },
             )
             Text(
-              text = file.name,
+              text = entry.name,
               style = MaterialTheme.typography.bodyLarge,
               color = MaterialTheme.colorScheme.onSurface,
             )
@@ -176,15 +178,4 @@ fun BasicFilePicker(
       }
     }
   }
-}
-
-private fun listFiles(path: String): List<File> {
-  val dir = File(path)
-  if (!dir.exists() || !dir.isDirectory) return emptyList()
-  return dir.listFiles()
-    ?.sortedWith(
-      compareByDescending<File> { it.isDirectory }
-        .thenBy { it.name.lowercase() },
-    )
-    ?: emptyList()
 }

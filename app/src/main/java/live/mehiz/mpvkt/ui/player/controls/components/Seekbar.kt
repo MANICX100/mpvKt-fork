@@ -22,10 +22,10 @@ import androidx.compose.ui.unit.dp
 import dev.vivvvek.seeker.Seeker
 import dev.vivvvek.seeker.SeekerDefaults
 import dev.vivvvek.seeker.Segment
-import `is`.xyz.mpv.Utils
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import live.mehiz.mpvkt.ui.player.controls.LocalPlayerButtonsClickEvent
+import live.mehiz.mpvkt.ui.player.formatPrettyTime
 import live.mehiz.mpvkt.ui.theme.spacing
 
 @Composable
@@ -109,7 +109,7 @@ fun VideoTimer(
         onClick = onClick,
       )
       .wrapContentHeight(Alignment.CenterVertically),
-    text = Utils.prettyTime(value.toInt(), isInverted),
+    text = formatPrettyTime(value.toInt(), isInverted),
     color = Color.White,
     textAlign = TextAlign.Center,
   )

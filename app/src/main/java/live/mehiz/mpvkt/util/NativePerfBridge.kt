@@ -1,6 +1,17 @@
 package live.mehiz.mpvkt.util
 
 import android.util.Log
+import java.io.File
+
+/**
+ * Lightweight file entry returned by [NativePerfBridge.listDirectory], avoiding repeated
+ * `File.isDirectory()` syscalls and lowercase string allocations during sorting.
+ */
+data class DirEntryItem(
+  val name: String,
+  val fullPath: String,
+  val isDirectory: Boolean,
+)
 
 /**
  * Hardware profile probed natively by `libmpvkt_native.so` (Zig 0.16.0, -OReleaseFast).
@@ -11,10 +22,6 @@ data class NativeHardwareProfile(
   val perfCores: Int,
   val simdFlags: Long,
 ) {
-  /**
-   * Adaptive demuxer forward cache budget sized for 4K high-bitrate (100+ Mbps) remuxes
-   * without risking OOM on low-RAM devices.
-   */
   val demuxerMaxBytes: Long
     get() = when {
       totalRamMiB >= 8192L -> 192L * 1024L * 1024L
@@ -23,9 +30,6 @@ data class NativeHardwareProfile(
       else -> 32L * 1024L * 1024L
     }
 
-  /**
-   * Adaptive demuxer backward seek cache budget.
-   */
   val demuxerMaxBackBytes: Long
     get() = when {
       totalRamMiB >= 8192L -> 64L * 1024L * 1024L
@@ -33,9 +37,6 @@ data class NativeHardwareProfile(
       else -> 24L * 1024L * 1024L
     }
 
-  /**
-   * Adaptive asynchronous video decoder queue memory budget for bursty 4K IDR frames.
-   */
   val vdQueueMaxBytes: Long
     get() = when {
       totalRamMiB >= 8192L -> 256L * 1024L * 1024L
@@ -43,9 +44,6 @@ data class NativeHardwareProfile(
       else -> 96L * 1024L * 1024L
     }
 
-  /**
-   * Optimal FFmpeg software fallback thread count matching core topology without oversubscription.
-   */
   val optimalLavcThreads: Int
     get() = totalCores.coerceIn(2, 12)
 }
@@ -53,10 +51,10 @@ data class NativeHardwareProfile(
 /**
  * JNI bridge to `libmpvkt_native.so` (built with Zig `-OReleaseFast`), providing:
  * - Zero-allocation hardware/CPU topology & ARM64 SIMD probing via raw Linux syscalls
- * - Minimum kernel timer slack (`PR_SET_TIMERSLACK=1`), process nice elevation, and Android ADPF
- *   (`APerformanceHintSession`) lifecycle management for zero-stutter 4K frame pacing
- * - Fast Linux `readlinkat`/`faccessat` content FD resolution without JVM File/Stream churn
- * - Branchless ASCII video extension matching
+ * - Minimum kernel timer slack (`PR_SET_TIMERSLACK=1`), multi-thread priority elevation, and
+ *   Android ADPF (`APerformanceHintSession`) across UI + RenderThread + mpv worker threads
+ * - Sequential VFS readahead (`posix_fadvise64`) and fast `readlinkat`/`faccessat` FD resolution
+ * - Zero-stat Linux `getdents64` directory listing & case-insensitive sorting
  */
 @Suppress("TooManyFunctions")
 object NativePerfBridge {
@@ -100,19 +98,19 @@ object NativePerfBridge {
     )
   }
 
-  fun beginPlaybackBoost(targetFrameIntervalNs: Long = 15_151_515L): Long {
+  fun beginPlaybackBoost(targetFrameIntervalNs: Long = 16_666_667L): Long {
     if (!isNativeLoaded) return 0L
     return runCatching { nativeBeginPlaybackBoost(targetFrameIntervalNs) }.getOrDefault(0L)
+  }
+
+  fun refreshBoostThreads(handle: Long) {
+    if (!isNativeLoaded) return
+    runCatching { nativeRefreshBoostThreads(handle) }
   }
 
   fun updateTargetFrameDuration(handle: Long, targetFrameIntervalNs: Long) {
     if (!isNativeLoaded || handle == 0L || targetFrameIntervalNs <= 1_000_000L) return
     runCatching { nativeUpdateTargetDuration(handle, targetFrameIntervalNs) }
-  }
-
-  fun reportActualFrameDuration(handle: Long, actualFrameNs: Long) {
-    if (!isNativeLoaded || handle == 0L || actualFrameNs <= 0L) return
-    runCatching { nativeReportActualDuration(handle, actualFrameNs) }
   }
 
   fun endPlaybackBoost(handle: Long) {
@@ -125,9 +123,25 @@ object NativePerfBridge {
     return runCatching { nativeResolveFdPath(fd) }.getOrNull()
   }
 
-  fun isVideoFilename(name: String): Boolean {
-    if (!isNativeLoaded) return false
-    return runCatching { nativeIsVideoFilename(name) }.getOrDefault(false)
+  /**
+   * Lists and sorts a directory (directories first, ASCII case-insensitive).
+   * Returns `null` if the directory cannot be opened/read.
+   */
+  fun listDirectory(path: String): List<DirEntryItem>? {
+    val nativeEntries = if (isNativeLoaded) runCatching { nativeListDirectory(path) }.getOrNull() else null
+    if (nativeEntries != null) {
+      val prefix = if (path.endsWith('/')) path else "$path/"
+      return List(nativeEntries.size) { i ->
+        val entry = nativeEntries[i]
+        val name = entry.substring(1)
+        DirEntryItem(name = name, fullPath = prefix + name, isDirectory = entry[0] == 'D')
+      }
+    }
+    val dir = File(path)
+    val files = if (dir.canRead() && dir.isDirectory) dir.listFiles() else null
+    return files
+      ?.map { DirEntryItem(name = it.name, fullPath = it.absolutePath, isDirectory = it.isDirectory) }
+      ?.sortedWith(compareByDescending<DirEntryItem> { it.isDirectory }.thenBy { it.name.lowercase() })
   }
 
   @JvmStatic
@@ -137,10 +151,10 @@ object NativePerfBridge {
   private external fun nativeBeginPlaybackBoost(targetFrameNs: Long): Long
 
   @JvmStatic
-  private external fun nativeUpdateTargetDuration(handle: Long, targetFrameNs: Long)
+  private external fun nativeRefreshBoostThreads(handle: Long)
 
   @JvmStatic
-  private external fun nativeReportActualDuration(handle: Long, actualFrameNs: Long)
+  private external fun nativeUpdateTargetDuration(handle: Long, targetFrameNs: Long)
 
   @JvmStatic
   private external fun nativeEndPlaybackBoost(handle: Long)
@@ -149,5 +163,5 @@ object NativePerfBridge {
   private external fun nativeResolveFdPath(fd: Int): String?
 
   @JvmStatic
-  private external fun nativeIsVideoFilename(name: String): Boolean
+  private external fun nativeListDirectory(path: String): Array<String>?
 }

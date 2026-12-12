@@ -19,11 +19,9 @@ import androidx.lifecycle.viewmodel.CreationExtras
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -34,7 +32,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
 import live.mehiz.mpvkt.R
 import live.mehiz.mpvkt.database.MpvKtDatabase
 import live.mehiz.mpvkt.database.entities.CustomButtonEntity
@@ -45,8 +42,6 @@ import live.mehiz.mpvkt.ui.custombuttons.CustomButtonsUiState
 import live.mehiz.mpvkt.ui.custombuttons.getButtons
 import org.koin.java.KoinJavaComponent.inject
 import java.lang.ref.WeakReference
-import kotlin.properties.ReadOnlyProperty
-import kotlin.reflect.KProperty
 
 class PlayerViewModelProviderFactory(
   private val activity: PlayerActivity,
@@ -71,7 +66,6 @@ class PlayerViewModel(
   private val gesturePreferences: GesturePreferences by inject(GesturePreferences::class.java)
   private val audioPreferences: AudioPreferences by inject(AudioPreferences::class.java)
   private val mpvKtDatabase: MpvKtDatabase by inject(MpvKtDatabase::class.java)
-  private val json: Json by inject(Json::class.java)
 
   init {
     viewModelScope.launch(Dispatchers.IO) {
@@ -101,38 +95,28 @@ class PlayerViewModel(
   private val _primaryButtonTitle = MutableStateFlow("")
   val primaryButtonTitle = _primaryButtonTitle.asStateFlow()
 
-  val paused by MpvEngine.propBoolean["pause"].collectAsState(viewModelScope)
-  val pos by MpvEngine.propInt["time-pos"].collectAsState(viewModelScope)
-  val duration by MpvEngine.propInt["duration"].collectAsState(viewModelScope)
-  private val currentMPVVolume by MpvEngine.propInt["volume"].collectAsState(viewModelScope)
+  val paused: Boolean? get() = MpvEngine.propBoolean["pause"].value
+  val pos: Int? get() = MpvEngine.getPropertyInt("time-pos")
+  val duration: Int? get() = MpvEngine.getPropertyInt("duration")
 
   val currentVolume = MutableStateFlow(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
-  private val volumeBoostCap by MpvEngine.propInt["volume-max"].collectAsState(viewModelScope)
 
-  // Parse track-list JSON once off the main thread and share across subtitle and audio consumers.
+  // Parse track-list directly from MPVNode without JSON round-trip or main-thread stalls.
   private val allTracks: StateFlow<ImmutableList<TrackNode>> = MpvEngine.propNode["track-list"]
-    .map { node ->
-      runCatching { node?.toObject<List<TrackNode>>(json) }.getOrNull()?.toImmutableList() ?: persistentListOf()
-    }
+    .map { node -> node?.toTrackList() ?: persistentListOf() }
     .flowOn(Dispatchers.Default)
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
 
   val subtitleTracks: StateFlow<ImmutableList<TrackNode>> = allTracks
     .map { tracks -> tracks.filter { it.isSubtitle }.toImmutableList() }
-    .flowOn(Dispatchers.Default)
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
 
   val audioTracks: StateFlow<ImmutableList<TrackNode>> = allTracks
     .map { tracks -> tracks.filter { it.isAudio }.toImmutableList() }
-    .flowOn(Dispatchers.Default)
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
 
   val chapters = MpvEngine.propNode["chapter-list"]
-    .map { node ->
-      (runCatching { node?.toObject<List<ChapterNode>>(json) }.getOrNull() ?: emptyList())
-        .map { it.toSegment() }
-        .toImmutableList()
-    }
+    .map { node -> node?.toChapterSegments() ?: persistentListOf() }
     .flowOn(Dispatchers.Default)
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
 
@@ -287,10 +271,11 @@ class PlayerViewModel(
   val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
   fun changeVolumeBy(change: Int) {
     val mpvVolume = MpvEngine.getPropertyInt("volume")
-    if ((volumeBoostCap ?: audioPreferences.volumeBoostCap.get()) > 0 && currentVolume.value == maxVolume) {
+    val boostCap = MpvEngine.getPropertyInt("volume-max") ?: audioPreferences.volumeBoostCap.get()
+    if (boostCap > 0 && currentVolume.value == maxVolume) {
       if (mpvVolume == 100 && change < 0) changeVolumeTo(currentVolume.value + change)
       val finalMPVVolume = (mpvVolume?.plus(change))?.coerceAtLeast(100) ?: 100
-      if (finalMPVVolume in 100..(volumeBoostCap ?: audioPreferences.volumeBoostCap.get()) + 100) {
+      if (finalMPVVolume in 100..boostCap + 100) {
         changeMPVVolumeTo(finalMPVVolume)
         return
       }
@@ -310,10 +295,6 @@ class PlayerViewModel(
 
   fun changeMPVVolumeTo(volume: Int) {
     MpvEngine.setPropertyInt("volume", volume)
-  }
-
-  fun setMPVVolume(volume: Int) {
-    if (volume != currentMPVVolume) displayVolumeSlider()
   }
 
   fun displayVolumeSlider() {
@@ -552,6 +533,12 @@ class PlayerViewModel(
   fun setPrimaryCustomButtonTitle(button: CustomButtonEntity) {
     _primaryButtonTitle.update { _ -> button.title }
   }
+
+  override fun onCleared() {
+    timerJob?.cancel()
+    activityRef.clear()
+    super.onCleared()
+  }
 }
 
 fun Float.normalize(inMin: Float, inMax: Float, outMin: Float, outMax: Float): Float {
@@ -565,11 +552,3 @@ fun CustomButtonEntity.execute() {
 fun CustomButtonEntity.executeLongClick() {
   MpvEngine.command("script-message", "call_button_${id}_long")
 }
-
-fun <T> Flow<T>.collectAsState(scope: CoroutineScope, initialValue: T? = null) =
-  object : ReadOnlyProperty<Any?, T?> {
-    @Volatile
-    private var value: T? = initialValue
-    init { scope.launch { collect { value = it } } }
-    override fun getValue(thisRef: Any?, property: KProperty<*>) = value
-  }

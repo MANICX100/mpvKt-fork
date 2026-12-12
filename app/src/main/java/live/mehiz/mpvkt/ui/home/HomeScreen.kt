@@ -56,6 +56,8 @@ import live.mehiz.mpvkt.ui.player.PlayerActivity
 import live.mehiz.mpvkt.ui.preferences.PreferencesScreen
 import live.mehiz.mpvkt.ui.theme.spacing
 import live.mehiz.mpvkt.ui.utils.LocalBackStack
+import live.mehiz.mpvkt.util.DirEntryItem
+import live.mehiz.mpvkt.util.NativePerfBridge
 import java.io.File
 
 @Serializable
@@ -175,17 +177,14 @@ private fun HomeFilePickerSheet(
       android.os.Environment.getExternalStorageDirectory().absolutePath,
     )
   }
-  var files by remember { mutableStateOf<List<File>>(emptyList()) }
+  var files by remember { mutableStateOf<List<DirEntryItem>>(emptyList()) }
   var canReadDir by remember { mutableStateOf(true) }
   var isLoading by remember { mutableStateOf(true) }
   LaunchedEffect(currentPath) {
     isLoading = true
-    val (loaded, readable) = withContext(Dispatchers.IO) {
-      val dir = File(currentPath)
-      listFiles(currentPath) to dir.canRead()
-    }
-    files = loaded
-    canReadDir = readable
+    val loaded = withContext(Dispatchers.IO) { NativePerfBridge.listDirectory(currentPath) }
+    files = loaded.orEmpty()
+    canReadDir = loaded != null
     isLoading = false
   }
   ModalBottomSheet(
@@ -245,15 +244,15 @@ private fun HomeFilePickerSheet(
         LazyColumn(
           modifier = Modifier.fillMaxWidth(),
         ) {
-          items(files, key = { it.absolutePath }) { file ->
+          items(files, key = { it.fullPath }) { entry ->
             Row(
               modifier = Modifier
                 .fillMaxWidth()
                 .clickable {
-                  if (file.isDirectory) {
-                    currentPath = file.absolutePath
+                  if (entry.isDirectory) {
+                    currentPath = entry.fullPath
                   } else {
-                    onSelectFile(file)
+                    onSelectFile(File(entry.fullPath))
                   }
                 }
                 .padding(vertical = 12.dp),
@@ -261,20 +260,20 @@ private fun HomeFilePickerSheet(
               horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
               Icon(
-                imageVector = if (file.isDirectory) {
+                imageVector = if (entry.isDirectory) {
                   Icons.Filled.FolderOpen
                 } else {
                   Icons.AutoMirrored.Filled.InsertDriveFile
                 },
                 contentDescription = null,
-                tint = if (file.isDirectory) {
+                tint = if (entry.isDirectory) {
                   MaterialTheme.colorScheme.primary
                 } else {
                   MaterialTheme.colorScheme.onSurfaceVariant
                 },
               )
               Text(
-                text = file.name,
+                text = entry.name,
                 style = MaterialTheme.typography.bodyLarge,
               )
             }
@@ -283,15 +282,4 @@ private fun HomeFilePickerSheet(
       }
     }
   }
-}
-
-private fun listFiles(path: String): List<File> {
-  val dir = File(path)
-  if (!dir.exists() || !dir.isDirectory) return emptyList()
-  return dir.listFiles()
-    ?.sortedWith(
-      compareByDescending<File> { it.isDirectory }
-        .thenBy { it.name.lowercase() },
-    )
-    ?: emptyList()
 }

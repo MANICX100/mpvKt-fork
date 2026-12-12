@@ -148,14 +148,20 @@ fun GestureHandler(
       }
       .pointerInput(areControlsLocked) {
         if (!playerPreferences.horizontalSeekGesture.get() || areControlsLocked) return@pointerInput
-        var startingPosition = viewModel.pos ?: 0
+        var startingPosition = 0
+        var startingDuration = 0
         var startingX = 0f
         var wasPlayerAlreadyPause = false
+        var preciseSeeking = false
+        var showSeekbarWhenSeeking = false
         detectHorizontalDragGestures(
           onDragStart = {
             startingPosition = viewModel.pos ?: 0
+            startingDuration = viewModel.duration ?: 0
             startingX = it.x
             wasPlayerAlreadyPause = viewModel.paused ?: false
+            preciseSeeking = playerPreferences.preciseSeeking.get()
+            showSeekbarWhenSeeking = playerPreferences.showSeekBarWhenSeeking.get()
             viewModel.pause()
           },
           onDragEnd = {
@@ -164,28 +170,17 @@ fun GestureHandler(
             if (!wasPlayerAlreadyPause) viewModel.unpause()
           },
         ) { change, dragAmount ->
-          val pos = viewModel.pos ?: 0
-          val dur = viewModel.duration ?: 0
-          if (pos <= 0 && dragAmount < 0) return@detectHorizontalDragGestures
-          if (pos >= dur && dragAmount > 0) return@detectHorizontalDragGestures
-          val preciseSeeking = playerPreferences.preciseSeeking.get()
-          val showSeekbarWhenSeeking = playerPreferences.showSeekBarWhenSeeking.get()
-          calculateNewHorizontalGestureValue(
+          val newPos = calculateNewHorizontalGestureValue(
             startingPosition,
             startingX,
             change.position.x,
-            0.15f
-          ).let {
-            viewModel.gestureSeekAmount.update { _ ->
-              Pair(
-                startingPosition,
-                (it - startingPosition)
-                  .coerceIn(0 - startingPosition, (dur - startingPosition)),
-              )
-            }
-            viewModel.seekTo(it, preciseSeeking)
-          }
-
+            0.15f,
+          )
+          if (newPos <= 0 && dragAmount < 0) return@detectHorizontalDragGestures
+          if (newPos >= startingDuration && dragAmount > 0) return@detectHorizontalDragGestures
+          val delta = (newPos - startingPosition).coerceIn(-startingPosition, startingDuration - startingPosition)
+          viewModel.gestureSeekAmount.update { Pair(startingPosition, delta) }
+          viewModel.seekTo(newPos, preciseSeeking)
           if (showSeekbarWhenSeeking) viewModel.showSeekBar()
         }
       }
@@ -198,22 +193,11 @@ fun GestureHandler(
         var originalVolume = viewModel.currentVolume.value
         var originalMPVVolume = MpvEngine.getPropertyInt("volume")
         var originalBrightness = viewModel.currentBrightness.value
+        var swapVolumeAndBrightness = playerPreferences.swapVolumeAndBrightness.get()
         val brightnessGestureSens = 0.001f
         val volumeGestureSens = 0.03f
         val mpvVolumeGestureSens = 0.02f
         val volumeBoostingCap = audioPreferences.volumeBoostCap.get()
-        val isIncreasingVolumeBoost: (Float) -> Boolean = {
-          val curVol = viewModel.currentVolume.value
-          val curMpvVol = MpvEngine.getPropertyInt("volume") ?: 100
-          volumeBoostingCap > 0 && curVol == viewModel.maxVolume &&
-            curMpvVol - 100 < volumeBoostingCap && it < 0
-        }
-        val isDecreasingVolumeBoost: (Float) -> Boolean = {
-          val curVol = viewModel.currentVolume.value
-          val curMpvVol = MpvEngine.getPropertyInt("volume") ?: 100
-          volumeBoostingCap > 0 && curVol == viewModel.maxVolume &&
-            curMpvVol - 100 in 1..volumeBoostingCap && it > 0
-        }
         detectVerticalDragGestures(
           onDragEnd = { startingY = 0f },
           onDragStart = {
@@ -222,14 +206,34 @@ fun GestureHandler(
             originalVolume = viewModel.currentVolume.value
             originalMPVVolume = MpvEngine.getPropertyInt("volume")
             originalBrightness = viewModel.currentBrightness.value
+            swapVolumeAndBrightness = playerPreferences.swapVolumeAndBrightness.get()
           },
         ) { change, amount ->
-          val swapVolumeAndBrightness = playerPreferences.swapVolumeAndBrightness.get()
-          val changeVolume: () -> Unit = {
-            if (isIncreasingVolumeBoost(amount) || isDecreasingVolumeBoost(amount)) {
+          val adjustBrightness = when {
+            volumeGesture && brightnessGesture ->
+              if (swapVolumeAndBrightness) change.position.x > size.width / 2 else change.position.x < size.width / 2
+            brightnessGesture -> true
+            else -> false
+          }
+          if (adjustBrightness) {
+            if (startingY == 0f) startingY = change.position.y
+            viewModel.changeBrightnessTo(
+              calculateNewVerticalGestureValue(originalBrightness, startingY, change.position.y, brightnessGestureSens),
+            )
+            viewModel.displayBrightnessSlider()
+          } else if (volumeGesture) {
+            val curVol = viewModel.currentVolume.value
+            val inBoostZone = if (volumeBoostingCap > 0 && curVol == viewModel.maxVolume) {
+              val curMpvVol = MpvEngine.getPropertyInt("volume") ?: 100
+              (curMpvVol - 100 < volumeBoostingCap && amount < 0) ||
+                (curMpvVol - 100 in 1..volumeBoostingCap && amount > 0)
+            } else {
+              false
+            }
+            if (inBoostZone) {
               if (mpvVolumeStartingY == 0f) {
                 startingY = 0f
-                originalVolume = viewModel.currentVolume.value
+                originalVolume = curVol
                 mpvVolumeStartingY = change.position.y
               }
               viewModel.changeMPVVolumeTo(
@@ -238,8 +242,7 @@ fun GestureHandler(
                   mpvVolumeStartingY,
                   change.position.y,
                   mpvVolumeGestureSens,
-                )
-                  .coerceIn(100..volumeBoostingCap + 100),
+                ).coerceIn(100..volumeBoostingCap + 100),
               )
             } else {
               if (startingY == 0f) {
@@ -252,26 +255,6 @@ fun GestureHandler(
               )
             }
             viewModel.displayVolumeSlider()
-          }
-          val changeBrightness: () -> Unit = {
-            if (startingY == 0f) startingY = change.position.y
-            viewModel.changeBrightnessTo(
-              calculateNewVerticalGestureValue(originalBrightness, startingY, change.position.y, brightnessGestureSens),
-            )
-            viewModel.displayBrightnessSlider()
-          }
-          when {
-            volumeGesture && brightnessGesture -> {
-              if (swapVolumeAndBrightness) {
-                if (change.position.x > size.width / 2) changeBrightness() else changeVolume()
-              } else {
-                if (change.position.x < size.width / 2) changeBrightness() else changeVolume()
-              }
-            }
-
-            brightnessGesture -> changeBrightness()
-            volumeGesture -> changeVolume()
-            else -> {}
           }
         }
       },

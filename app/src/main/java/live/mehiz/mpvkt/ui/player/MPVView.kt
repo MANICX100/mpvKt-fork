@@ -29,7 +29,7 @@ import kotlin.math.abs
 import kotlin.reflect.KProperty
 
 @Suppress("TooManyFunctions")
-class MPVView(context: Context, attributes: AttributeSet) : BaseMPVView(context, attributes), KoinComponent {
+class MPVView(context: Context, attributes: AttributeSet? = null) : BaseMPVView(context, attributes), KoinComponent {
 
   private val audioPreferences: AudioPreferences by inject()
   private val playerPreferences: PlayerPreferences by inject()
@@ -37,10 +37,11 @@ class MPVView(context: Context, attributes: AttributeSet) : BaseMPVView(context,
   private val advancedPreferences: AdvancedPreferences by inject()
   private val subtitlesPreferences: SubtitlesPreferences by inject()
 
+  @Volatile
   var isExiting = false
 
-  @Volatile
-  private var lastSurfaceFrameRate: Float = 0f
+  private var lastSurfaceFrameRate = 0f
+  private var requestedFrameRate = 0f
 
   fun initializePlayer(configDir: String, cacheDir: String) {
     // Point Fontconfig to app-internal fonts.conf + cacheDir before mpv initializes
@@ -58,11 +59,9 @@ class MPVView(context: Context, attributes: AttributeSet) : BaseMPVView(context,
     destroy()
   }
 
-  /**
-   * Hints Android SurfaceFlinger (API 30+) with the effective playback frame rate
-   * (`containerFps * speed`) so LTPO/VRR displays never drop refresh rate below playback cadence.
-   */
+  // Match the window mode. A 66 fps vote can be rounded down to 60 Hz.
   fun updateSurfaceFrameRate(effectiveFps: Float) {
+    requestedFrameRate = effectiveFps
     val surface = holder.surface
     val canUpdate = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
       effectiveFps > 0f &&
@@ -70,7 +69,6 @@ class MPVView(context: Context, attributes: AttributeSet) : BaseMPVView(context,
       surface != null &&
       surface.isValid
     if (!canUpdate) return
-    lastSurfaceFrameRate = effectiveFps
     runCatching {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         surface.setFrameRate(
@@ -81,11 +79,14 @@ class MPVView(context: Context, attributes: AttributeSet) : BaseMPVView(context,
       } else {
         surface.setFrameRate(effectiveFps, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
       }
+      lastSurfaceFrameRate = effectiveFps
     }
   }
 
   override fun surfaceCreated(holder: SurfaceHolder) {
     super.surfaceCreated(holder)
+    lastSurfaceFrameRate = 0f
+    updateSurfaceFrameRate(requestedFrameRate)
     // mpv-android-lib 0.2.2 initializes with pause=true; ensure playback starts immediately.
     if (!isExiting) {
       mpv.setPropertyBoolean("pause", false)
@@ -127,11 +128,20 @@ class MPVView(context: Context, attributes: AttributeSet) : BaseMPVView(context,
     mpv.setPropertyBoolean("keep-open", true)
     mpv.setPropertyBoolean("input-default-bindings", true)
 
+    // Disable unused built-in mpv Lua scripts to cut startup latency and Lua VM RAM
+    // (keep stats script enabled for optional on-screen stats overlay).
+    mpv.setOptionString("osc", "no")
+    mpv.setOptionString("osd-bar", "no")
+    mpv.setOptionString("load-osd-console", "no")
+    mpv.setOptionString("load-auto-profiles", "no")
+    mpv.setOptionString("load-select", "no")
+    mpv.setOptionString("ytdl", "no")
+
     mpv.setOptionString("tls-verify", "yes")
     mpv.setOptionString("tls-ca-file", "${ConfigDirs.configPath(context)}/cacert.pem")
 
     val screenshotDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
-    screenshotDir.mkdirs()
+    if (!screenshotDir.exists()) screenshotDir.mkdirs()
     mpv.setOptionString("screenshot-directory", screenshotDir.path)
 
     VideoFilters.entries.forEach {
@@ -214,16 +224,19 @@ class MPVView(context: Context, attributes: AttributeSet) : BaseMPVView(context,
     // stutter spikes caused by quantized Android AudioTrack/AAudio HAL timestamp jumps.
     mpv.setOptionString("ao", "opensles,aaudio,audiotrack")
     mpv.setOptionString("video-sync", "audio")
-    mpv.setOptionString("autosync", "30")
+    // Follow the reported audio clock directly, including after startup and seeks.
+    mpv.setOptionString("autosync", "0")
     mpv.setOptionString("audio-buffer", "0.05")
     mpv.setOptionString("initial-audio-sync", "yes")
-    mpv.setOptionString("video-latency-hacks", "yes")
+    // Wait for the first rendered frame before starting the audio clock.
+    mpv.setOptionString("video-latency-hacks", "no")
     mpv.setOptionString("framedrop", "vo")
     mpv.setOptionString("hr-seek-framedrop", "yes")
 
     // Threaded demuxer with RAM-scaled readahead prevents I/O starvation on 100Mbps+ 4K streams
     mpv.setOptionString("demuxer-thread", "yes")
-    mpv.setOptionString("demuxer-readahead-secs", "30")
+    // Bound local read bursts. Cached network streams retain the larger cache-secs target.
+    mpv.setOptionString("demuxer-readahead-secs", "3")
     mpv.setOptionString("demuxer-max-bytes", hw.demuxerMaxBytes.toString())
     mpv.setOptionString("demuxer-max-back-bytes", hw.demuxerMaxBackBytes.toString())
   }

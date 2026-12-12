@@ -35,7 +35,7 @@ This is a fork of [abdallahmehiz/mpvKt](https://github.com/abdallahmehiz/mpvKt) 
 
 - Upgraded `mpv-android-lib 0.2.2` (`mpv v0.42.0-dev`, `FFmpeg Lavc63`, `libplacebo v7.399.0`, `hwdec_aimagereader`) with native NDK `AMediaCodec` (`ndk_codec=1`, `operating_rate=240`) and zero-copy `vo=gpu` + `gpu-dumb-mode`
 - Zig native accelerator (`libmpvkt_native.so`) for zero-alloc hardware/SIMD probing, `PR_SET_TIMERSLACK=1`, Android ADPF performance hint sessions, and fast Linux FD/media path resolution
-- Ultra-smooth 4K high-bitrate frame pacing (`ao=opensles` monotonic clock, `swapchain-depth=3`, `vd-queue`, `audio-buffer=0.05`, `Surface.setFrameRate` & max LTPO refresh rate locking) tuned for `1.1x` default speed and smooth up to `3x+`
+- Audio-clock synchronization and a 1× default speed for native frame cadence. Existing saved speeds and manual audio offsets are preserved. See the [physical-device 4K60 benchmark](docs/playback-benchmark.md).
 - Optional GPU-accelerated Artificial Sharpness slider (default `0.00` for maximum 4K performance, range `0.00–2.00`) in Decoder Settings and the in-player Video Filters panel
 - Stable `gpu` video output (fixes the ~15-minute `gpu-next` `GL_OUT_OF_MEMORY` purple-screen bug)
 - Zero idle Compose recompositions and comprehensive resource/lifecycle leak fixes

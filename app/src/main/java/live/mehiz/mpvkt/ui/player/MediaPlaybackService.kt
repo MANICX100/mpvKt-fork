@@ -61,6 +61,13 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPV.EventObserver {
 
   private lateinit var mediaSession: MediaSessionCompat
   private lateinit var audioManager: AudioManager
+  private lateinit var notificationManager: NotificationManager
+  private lateinit var pendingOpenAppIntent: PendingIntent
+  private lateinit var pendingPlayIntent: PendingIntent
+  private lateinit var pendingPauseIntent: PendingIntent
+  private lateinit var pendingSkipForwardIntent: PendingIntent
+  private lateinit var pendingSkipBackwardIntent: PendingIntent
+  private lateinit var pendingStopIntent: PendingIntent
   private var audioFocusRequest: AudioFocusRequest? = null
   private var audioFocusCallback: AudioManager.OnAudioFocusChangeListener? = null
   private var mediaThumbnail: Bitmap? = null
@@ -122,6 +129,8 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPV.EventObserver {
     setupMediaSession()
 
     audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
+    notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    initNotificationIntents()
     MpvEngine.addObserver(this)
     mapOf(
       "pause" to MPV.mpvFormat.MPV_FORMAT_FLAG,
@@ -294,11 +303,7 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPV.EventObserver {
       pauseMedia()
       abandonAudioFocus()
       mediaSession.isActive = false
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-        stopForeground(STOP_FOREGROUND_REMOVE)
-      } else {
-        stopForeground(true)
-      }
+      stopForeground(STOP_FOREGROUND_REMOVE)
       stopSelf()
     } catch (e: Exception) {
       Log.e(TAG, "Error stopping media", e)
@@ -369,35 +374,35 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPV.EventObserver {
         enableVibration(false)
       }
 
-      val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
       notificationManager.createNotificationChannel(channel)
     }
   }
 
-  private fun createNotification(): Notification {
+  private fun initNotificationIntents() {
     val openAppIntent = Intent(this, PlayerActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP }
-    val pendingOpenAppIntent = PendingIntent.getActivity(
+    pendingOpenAppIntent = PendingIntent.getActivity(
       this,
       0,
       openAppIntent,
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
+    pendingPlayIntent = servicePendingIntent(1, ACTION_PLAY)
+    pendingPauseIntent = servicePendingIntent(2, ACTION_PAUSE)
+    pendingSkipForwardIntent = servicePendingIntent(3, ACTION_SKIP_FORWARD)
+    pendingSkipBackwardIntent = servicePendingIntent(4, ACTION_SKIP_BACKWARD)
+    pendingStopIntent = servicePendingIntent(5, ACTION_STOP)
+  }
 
-    val playIntent = Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_PLAY }
-    val pendingPlayIntent = PendingIntent.getService(this, 1, playIntent, PendingIntent.FLAG_IMMUTABLE)
+  private fun servicePendingIntent(requestCode: Int, action: String): PendingIntent =
+    PendingIntent.getService(
+      this,
+      requestCode,
+      Intent(this, MediaPlaybackService::class.java).setAction(action),
+      PendingIntent.FLAG_IMMUTABLE,
+    )
 
-    val pauseIntent = Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_PAUSE }
-    val pendingPauseIntent = PendingIntent.getService(this, 2, pauseIntent, PendingIntent.FLAG_IMMUTABLE)
-
-    val skipForwardIntent = Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_SKIP_FORWARD }
-    val pendingSkipForwardIntent = PendingIntent.getService(this, 3, skipForwardIntent, PendingIntent.FLAG_IMMUTABLE)
-
-    val skipBackwardIntent = Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_SKIP_BACKWARD }
-    val pendingSkipBackwardIntent = PendingIntent.getService(this, 4, skipBackwardIntent, PendingIntent.FLAG_IMMUTABLE)
-
-    val stopIntent = Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_STOP }
-    val pendingStopIntent = PendingIntent.getService(this, 5, stopIntent, PendingIntent.FLAG_IMMUTABLE)
-
+  private fun createNotification(): Notification {
+    val isPlaying = paused == false
     return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
       .setContentTitle(mediaTitle)
       .setContentText(mediaArtist.ifBlank { getString(R.string.notification_playing) })
@@ -406,12 +411,12 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPV.EventObserver {
       .setContentIntent(pendingOpenAppIntent)
       .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
       .setOnlyAlertOnce(true)
-      .setOngoing(paused == false)
+      .setOngoing(isPlaying)
       .addAction(R.drawable.baseline_fast_rewind_24, getString(R.string.notification_rewind), pendingSkipBackwardIntent)
       .addAction(
-        if (paused == false) R.drawable.baseline_pause_24 else R.drawable.baseline_play_arrow_24,
-        if (paused == false) getString(R.string.notification_pause) else getString(R.string.notification_play),
-        if (paused == false) pendingPauseIntent else pendingPlayIntent,
+        if (isPlaying) R.drawable.baseline_pause_24 else R.drawable.baseline_play_arrow_24,
+        if (isPlaying) getString(R.string.notification_pause) else getString(R.string.notification_play),
+        if (isPlaying) pendingPauseIntent else pendingPlayIntent,
       )
       .addAction(
         R.drawable.baseline_fast_forward_24,
@@ -435,7 +440,6 @@ class MediaPlaybackService : MediaBrowserServiceCompat(), MPV.EventObserver {
   }
 
   private fun updateNotification() {
-    val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     notificationManager.notify(NOTIFICATION_ID, createNotification())
   }
 

@@ -22,8 +22,8 @@ android {
     applicationId = "com.manicx100.mpvktfork"
     minSdk = 24
     targetSdk = 36
-    versionCode = 7
-    versionName = "7"
+    versionCode = 8
+    versionName = "8"
 
     vectorDrawables {
       useSupportLibrary = true
@@ -44,7 +44,7 @@ android {
   buildTypes {
     named("release") {
       isMinifyEnabled = true
-      isShrinkResources = false
+      isShrinkResources = true
       proguardFiles(
         getDefaultProguardFile("proguard-android-optimize.txt"),
         "proguard-rules.pro",
@@ -68,15 +68,21 @@ android {
   }
   buildFeatures {
     compose = true
-    viewBinding = true
     buildConfig = true
   }
   composeCompiler {
-    includeSourceInformation = true
+    includeSourceInformation = false
   }
   packaging {
     resources {
-      excludes += "/META-INF/{AL2.0,LGPL2.1}"
+      excludes += setOf(
+        "/META-INF/{AL2.0,LGPL2.1}",
+        "/META-INF/androidx/**/LICENSE.txt",
+        "/META-INF/*.version",
+        "/DebugProbesKt.bin",
+        "/kotlin-tooling-metadata.json",
+        "/**/*.kotlin_builtins",
+      )
     }
   }
   val abiCodes = mapOf(
@@ -110,12 +116,10 @@ val buildZigNativeLibs by tasks.registering {
   outputs.dir(outDir)
 
   doLast {
-    val zigPath = listOf("/usr/bin/zig", "/usr/local/bin/zig")
-      .firstOrNull { file(it).canExecute() }
-      ?: System.getenv("PATH")?.split(File.pathSeparator)
-        ?.map { File(it, "zig") }
-        ?.firstOrNull { it.canExecute() }
-        ?.absolutePath
+    val zigPath = System.getenv("PATH")?.split(File.pathSeparator)
+      ?.map { File(it, "zig") }
+      ?.firstOrNull { it.canExecute() }
+      ?.absolutePath
 
     val sdkDir = android.sdkDirectory
     val ndkDir = File(sdkDir, "ndk").listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }
@@ -160,6 +164,8 @@ val buildZigNativeLibs by tasks.registering {
           "-OReleaseFast",
           "-dynamic",
           "-fstrip",
+          "-fno-unwind-tables",
+          "--gc-sections",
           "--libc",
           libcFile.absolutePath,
           "-I",
@@ -201,12 +207,8 @@ dependencies {
   implementation(libs.androidx.ui.tooling.preview)
   debugImplementation(libs.androidx.ui.tooling)
   implementation(libs.bundles.compose.navigation3)
-  implementation(libs.androidx.appcompat)
-  implementation(libs.androidx.compose.constraintlayout)
   implementation(libs.androidx.material3.icons.extended)
   implementation(libs.androidx.compose.animation.graphics)
-  implementation(libs.material)
-  implementation(libs.androidx.preferences.ktx)
   implementation(libs.androidx.documentfile)
   implementation(libs.mediasession)
   implementation(libs.saveable)
@@ -219,18 +221,16 @@ dependencies {
   implementation(libs.seeker)
   implementation(libs.compose.prefs)
   implementation(libs.bundles.about.libs)
-  implementation(libs.simple.icons)
 
   implementation(libs.room.runtime)
   ksp(libs.room.compiler)
   implementation(libs.room.ktx)
 
-  implementation(libs.detekt.gradle.plugin)
   detektPlugins(libs.detekt.rules.compose)
   detektPlugins(libs.detekt.formatter)
 
   implementation(libs.kotlinx.immutable.collections)
-  implementation(libs.kotlinx.serialization.json)
+  implementation(libs.kotlinx.serialization.core)
   implementation(libs.truetype.parser)
   implementation(libs.fsaf)
 }

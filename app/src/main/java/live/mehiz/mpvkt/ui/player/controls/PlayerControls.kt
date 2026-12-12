@@ -21,7 +21,11 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -43,6 +47,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -53,11 +59,9 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.constraintlayout.compose.ConstraintLayout
-import androidx.constraintlayout.compose.Dimension
-import `is`.xyz.mpv.Utils
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
@@ -84,6 +88,7 @@ import live.mehiz.mpvkt.ui.player.controls.components.SeekbarWithTimers
 import live.mehiz.mpvkt.ui.player.controls.components.TextPlayerUpdate
 import live.mehiz.mpvkt.ui.player.controls.components.VolumeSlider
 import live.mehiz.mpvkt.ui.player.controls.components.sheets.toFixed
+import live.mehiz.mpvkt.ui.player.formatPrettyTime
 import live.mehiz.mpvkt.ui.theme.playerRippleConfiguration
 import live.mehiz.mpvkt.ui.theme.spacing
 import org.koin.compose.koinInject
@@ -91,6 +96,12 @@ import kotlin.math.abs
 
 @Suppress("CompositionLocalAllowlist")
 val LocalPlayerButtonsClickEvent = staticCompositionLocalOf { {} }
+
+private val PlayerUpdatesAlignment = BiasAlignment(0f, -0.6f)
+private val EnterFloatSpec: FiniteAnimationSpec<Float> = tween(100, easing = LinearOutSlowInEasing)
+private val ExitFloatSpec: FiniteAnimationSpec<Float> = tween(300, easing = FastOutSlowInEasing)
+private val EnterOffsetSpec: FiniteAnimationSpec<IntOffset> = tween(100, easing = LinearOutSlowInEasing)
+private val ExitOffsetSpec: FiniteAnimationSpec<IntOffset> = tween(300, easing = FastOutSlowInEasing)
 
 @OptIn(ExperimentalAnimationGraphicsApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -112,6 +123,7 @@ fun PlayerControls(
   val gestureSeekAmount by viewModel.gestureSeekAmount.collectAsState()
   var isSeeking by remember { mutableStateOf(false) }
   var resetControls by remember { mutableStateOf(true) }
+  val onButtonClick = remember { { resetControls = !resetControls } }
   val playerTimeToDisappear by playerPreferences.playerTimeToDisappear.collectAsState()
 
   val onOpenSheet: (Sheets) -> Unit = remember(viewModel) {
@@ -153,7 +165,7 @@ fun PlayerControls(
 
   val transparentOverlayState = animateFloatAsState(
     targetValue = if (controlsShown && !areControlsLocked) .8f else 0f,
-    animationSpec = playerControlsExitAnimationSpec(),
+    animationSpec = ExitFloatSpec,
     label = "controls_transparent_overlay",
   )
   val scrimBrush = remember {
@@ -177,13 +189,13 @@ fun PlayerControls(
 
   CompositionLocalProvider(
     LocalRippleConfiguration provides playerRippleConfiguration,
-    LocalPlayerButtonsClickEvent provides { resetControls = !resetControls },
+    LocalPlayerButtonsClickEvent provides onButtonClick,
     LocalContentColor provides Color.White,
   ) {
     CompositionLocalProvider(
       LocalLayoutDirection provides LayoutDirection.Ltr,
     ) {
-      ConstraintLayout(
+      Box(
         modifier = modifier
           .fillMaxSize()
           .drawBehind {
@@ -194,14 +206,6 @@ fun PlayerControls(
           }
           .padding(horizontal = spacing.medium),
       ) {
-        val (topLeftControls, topRightControls) = createRefs()
-        val (volumeSlider, brightnessSlider) = createRefs()
-        val unlockControlsButton = createRef()
-        val (bottomRightControls, bottomLeftControls) = createRefs()
-        val playerPauseButton = createRef()
-        val seekbar = createRef()
-        val (playerUpdates) = createRefs()
-
         val isBrightnessSliderShown by viewModel.isBrightnessSliderShown.collectAsState()
         val isVolumeSliderShown by viewModel.isVolumeSliderShown.collectAsState()
         val swapVolumeAndBrightness by playerPreferences.swapVolumeAndBrightness.collectAsState()
@@ -209,37 +213,21 @@ fun PlayerControls(
 
         AnimatedVisibility(
           isBrightnessSliderShown,
-          enter =
-          if (!reduceMotion) {
-            slideInHorizontally(playerControlsEnterAnimationSpec()) {
-              if (swapVolumeAndBrightness) -it else it
-            } +
-              fadeIn(
-                playerControlsEnterAnimationSpec(),
-              )
+          enter = if (!reduceMotion) {
+            slideInHorizontally(EnterOffsetSpec) { if (swapVolumeAndBrightness) -it else it } +
+              fadeIn(EnterFloatSpec)
           } else {
-            fadeIn(playerControlsEnterAnimationSpec())
+            fadeIn(EnterFloatSpec)
           },
-          exit =
-          if (!reduceMotion) {
-            slideOutHorizontally(playerControlsExitAnimationSpec()) {
-              if (swapVolumeAndBrightness) -it else it
-            } +
-              fadeOut(
-                playerControlsExitAnimationSpec(),
-              )
+          exit = if (!reduceMotion) {
+            slideOutHorizontally(ExitOffsetSpec) { if (swapVolumeAndBrightness) -it else it } +
+              fadeOut(ExitFloatSpec)
           } else {
-            fadeOut(playerControlsExitAnimationSpec())
+            fadeOut(ExitFloatSpec)
           },
-          modifier = Modifier.constrainAs(brightnessSlider) {
-            if (swapVolumeAndBrightness) {
-              start.linkTo(parent.start, spacing.medium)
-            } else {
-              end.linkTo(parent.end, spacing.medium)
-            }
-            top.linkTo(parent.top)
-            bottom.linkTo(parent.bottom)
-          },
+          modifier = Modifier
+            .align(if (swapVolumeAndBrightness) Alignment.CenterStart else Alignment.CenterEnd)
+            .padding(horizontal = spacing.medium),
         ) {
           val brightness by viewModel.currentBrightness.collectAsState()
           LaunchedEffect(brightness) {
@@ -251,37 +239,21 @@ fun PlayerControls(
 
         AnimatedVisibility(
           isVolumeSliderShown,
-          enter =
-          if (!reduceMotion) {
-            slideInHorizontally(playerControlsEnterAnimationSpec()) {
-              if (swapVolumeAndBrightness) it else -it
-            } +
-              fadeIn(
-                playerControlsEnterAnimationSpec(),
-              )
+          enter = if (!reduceMotion) {
+            slideInHorizontally(EnterOffsetSpec) { if (swapVolumeAndBrightness) it else -it } +
+              fadeIn(EnterFloatSpec)
           } else {
-            fadeIn(playerControlsEnterAnimationSpec())
+            fadeIn(EnterFloatSpec)
           },
-          exit =
-          if (!reduceMotion) {
-            slideOutHorizontally(playerControlsExitAnimationSpec()) {
-              if (swapVolumeAndBrightness) it else -it
-            } +
-              fadeOut(
-                playerControlsExitAnimationSpec(),
-              )
+          exit = if (!reduceMotion) {
+            slideOutHorizontally(ExitOffsetSpec) { if (swapVolumeAndBrightness) it else -it } +
+              fadeOut(ExitFloatSpec)
           } else {
-            fadeOut(playerControlsExitAnimationSpec())
+            fadeOut(ExitFloatSpec)
           },
-          modifier = Modifier.constrainAs(volumeSlider) {
-            if (swapVolumeAndBrightness) {
-              end.linkTo(parent.end, spacing.medium)
-            } else {
-              start.linkTo(parent.start, spacing.medium)
-            }
-            top.linkTo(parent.top)
-            bottom.linkTo(parent.bottom)
-          },
+          modifier = Modifier
+            .align(if (swapVolumeAndBrightness) Alignment.CenterEnd else Alignment.CenterStart)
+            .padding(horizontal = spacing.medium),
         ) {
           val volume by viewModel.currentVolume.collectAsState()
           val mpvVolume by MpvEngine.propInt["volume"].collectAsState()
@@ -310,12 +282,9 @@ fun PlayerControls(
         }
         AnimatedVisibility(
           currentPlayerUpdate !is PlayerUpdates.None,
-          enter = fadeIn(playerControlsEnterAnimationSpec()),
-          exit = fadeOut(playerControlsExitAnimationSpec()),
-          modifier = Modifier.constrainAs(playerUpdates) {
-            linkTo(parent.start, parent.end)
-            linkTo(parent.top, parent.bottom, bias = 0.2f)
-          },
+          enter = fadeIn(EnterFloatSpec),
+          exit = fadeOut(ExitFloatSpec),
+          modifier = Modifier.align(PlayerUpdatesAlignment),
         ) {
           when (val update = currentPlayerUpdate) {
             is PlayerUpdates.MultipleSpeed -> {
@@ -337,10 +306,9 @@ fun PlayerControls(
           controlsShown && areControlsLocked,
           enter = fadeIn(),
           exit = fadeOut(),
-          modifier = Modifier.constrainAs(unlockControlsButton) {
-            top.linkTo(parent.top, spacing.medium)
-            start.linkTo(parent.start, spacing.medium)
-          },
+          modifier = Modifier
+            .align(Alignment.TopStart)
+            .padding(top = spacing.medium, start = spacing.medium),
         ) {
           ControlsButton(
             Icons.Filled.Lock,
@@ -350,14 +318,9 @@ fun PlayerControls(
 
         AnimatedVisibility(
           visible = (controlsShown && !areControlsLocked || gestureSeekAmount != null) || pausedForCache == true,
-          enter = fadeIn(playerControlsEnterAnimationSpec()),
-          exit = fadeOut(playerControlsExitAnimationSpec()),
-          modifier = Modifier.constrainAs(playerPauseButton) {
-            end.linkTo(parent.absoluteRight)
-            start.linkTo(parent.absoluteLeft)
-            top.linkTo(parent.top)
-            bottom.linkTo(parent.bottom)
-          },
+          enter = fadeIn(EnterFloatSpec),
+          exit = fadeOut(ExitFloatSpec),
+          modifier = Modifier.align(Alignment.Center),
         ) {
           val showLoadingCircle by playerPreferences.showLoadingCircle.collectAsState()
           val icon = AnimatedImageVector.animatedVectorResource(R.drawable.anim_play_to_pause)
@@ -369,8 +332,8 @@ fun PlayerControls(
                 stringResource(
                   R.string.player_gesture_seek_indicator,
                   if (seek.second >= 0) '+' else '-',
-                  Utils.prettyTime(abs(seek.second)),
-                  Utils.prettyTime(seek.first + seek.second),
+                  formatPrettyTime(abs(seek.second)),
+                  formatPrettyTime(seek.first + seek.second),
                 ),
                 style = MaterialTheme.typography.headlineMedium.copy(
                   shadow = Shadow(Color.Black, blurRadius = 5f),
@@ -403,205 +366,193 @@ fun PlayerControls(
           }
         }
 
-        AnimatedVisibility(
-          visible = (controlsShown || seekBarShown) && !areControlsLocked,
-          enter = if (!reduceMotion) {
-            slideInVertically(playerControlsEnterAnimationSpec()) { it } +
-              fadeIn(playerControlsEnterAnimationSpec())
-          } else {
-            fadeIn(playerControlsEnterAnimationSpec())
-          },
-          exit = if (!reduceMotion) {
-            slideOutVertically(playerControlsExitAnimationSpec()) { it } +
-              fadeOut(playerControlsExitAnimationSpec())
-          } else {
-            fadeOut(playerControlsExitAnimationSpec())
-          },
-          modifier = Modifier.constrainAs(seekbar) {
-            bottom.linkTo(parent.bottom, spacing.medium)
-          },
+        // Top controls row
+        Row(
+          modifier = Modifier
+            .align(Alignment.TopCenter)
+            .fillMaxWidth()
+            .padding(top = spacing.medium),
+          verticalAlignment = Alignment.CenterVertically,
         ) {
-          // Scoped inside AnimatedVisibility so time-pos/remaining/cache updates never recompose
-          // anything during playback when controls and seekbar are hidden.
-          val position by MpvEngine.propInt["time-pos"].collectAsState()
-          val duration by MpvEngine.propInt["duration"].collectAsState()
-          val invertDuration by playerPreferences.invertDuration.collectAsState()
-          val readAhead by MpvEngine.propFloat["demuxer-cache-time"].collectAsState()
-          val remaining by MpvEngine.propFloat["playtime-remaining"].collectAsState()
-          val preciseSeeking by playerPreferences.preciseSeeking.collectAsState()
-          val chapters by viewModel.chapters.collectAsState()
-          SeekbarWithTimers(
-            position = position?.toFloat() ?: 0f,
-            duration = duration?.toFloat() ?: 0f,
-            remaining = remaining ?: 0f,
-            readAheadValue = readAhead ?: 0f,
-            onValueChange = {
-              isSeeking = true
-              viewModel.seekTo(it.toInt(), preciseSeeking)
+          AnimatedVisibility(
+            controlsShown && !areControlsLocked,
+            enter = if (!reduceMotion) {
+              slideInHorizontally(EnterOffsetSpec) { -it } + fadeIn(EnterFloatSpec)
+            } else {
+              fadeIn(EnterFloatSpec)
             },
-            onValueChangeFinished = { isSeeking = false },
-            timersInverted = Pair(false, invertDuration),
-            durationTimerOnCLick = { playerPreferences.invertDuration.set(!invertDuration) },
-            positionTimerOnClick = {},
-            chapters = chapters,
-          )
-        }
-
-        AnimatedVisibility(
-          controlsShown && !areControlsLocked,
-          enter = if (!reduceMotion) {
-            slideInHorizontally(playerControlsEnterAnimationSpec()) { -it } +
-              fadeIn(playerControlsEnterAnimationSpec())
-          } else {
-            fadeIn(playerControlsEnterAnimationSpec())
-          },
-          exit = if (!reduceMotion) {
-            slideOutHorizontally(playerControlsExitAnimationSpec()) { -it } +
-              fadeOut(playerControlsExitAnimationSpec())
-          } else {
-            fadeOut(playerControlsExitAnimationSpec())
-          },
-          modifier = Modifier.constrainAs(topLeftControls) {
-            top.linkTo(parent.top, spacing.medium)
-            start.linkTo(parent.start)
-            width = Dimension.fillToConstraints
-            end.linkTo(topRightControls.start)
-          },
-        ) {
-          val mediaTitle by MpvEngine.propString["media-title"].collectAsState()
-          TopLeftPlayerControls(
-            mediaTitle = mediaTitle ?: "",
-            onBackClick = onBackPress,
-          )
-        }
-
-        // Top right controls
-        AnimatedVisibility(
-          controlsShown && !areControlsLocked,
-          enter = if (!reduceMotion) {
-            slideInHorizontally(playerControlsEnterAnimationSpec()) { it } +
-              fadeIn(playerControlsEnterAnimationSpec())
-          } else {
-            fadeIn(playerControlsEnterAnimationSpec())
-          },
-          exit = if (!reduceMotion) {
-            slideOutHorizontally(playerControlsExitAnimationSpec()) { it } +
-              fadeOut(playerControlsExitAnimationSpec())
-          } else {
-            fadeOut(playerControlsExitAnimationSpec())
-          },
-          modifier = Modifier.constrainAs(topRightControls) {
-            top.linkTo(parent.top, spacing.medium)
-            end.linkTo(parent.end)
-          },
-        ) {
-          val mpvDecoder by MpvEngine.propString["hwdec-current"].collectAsState()
-          val decoder = remember(mpvDecoder) { getDecoderFromValue(mpvDecoder ?: "auto") }
-          val chapters by viewModel.chapters.collectAsState()
-          val showChaptersButton by playerPreferences.showChaptersButton.collectAsState()
-          TopRightPlayerControls(
-            decoder = decoder,
-            onDecoderClick = { viewModel.cycleDecoders() },
-            onDecoderLongClick = { onOpenSheet(Sheets.Decoders) },
-            isChaptersVisible = showChaptersButton && chapters.isNotEmpty(),
-            onChaptersClick = { onOpenSheet(Sheets.Chapters) },
-            onSubtitlesClick = { onOpenSheet(Sheets.SubtitleTracks) },
-            onSubtitlesLongClick = { onOpenPanel(Panels.SubtitleSettings) },
-            onAudioClick = { onOpenSheet(Sheets.AudioTracks) },
-            onAudioLongClick = { onOpenPanel(Panels.AudioDelay) },
-            onMoreClick = { onOpenSheet(Sheets.More) },
-            onMoreLongClick = { onOpenPanel(Panels.VideoFilters) },
-          )
-        }
-
-        // Bottom right controls
-        AnimatedVisibility(
-          controlsShown && !areControlsLocked,
-          enter = if (!reduceMotion) {
-            slideInHorizontally(playerControlsEnterAnimationSpec()) { it } +
-              fadeIn(playerControlsEnterAnimationSpec())
-          } else {
-            fadeIn(playerControlsEnterAnimationSpec())
-          },
-          exit = if (!reduceMotion) {
-            slideOutHorizontally(playerControlsExitAnimationSpec()) { it } +
-              fadeOut(playerControlsExitAnimationSpec())
-          } else {
-            fadeOut(playerControlsExitAnimationSpec())
-          },
-          modifier = Modifier.constrainAs(bottomRightControls) {
-            bottom.linkTo(seekbar.top)
-            end.linkTo(seekbar.end)
-          },
-        ) {
-          val activity = LocalActivity.current as? PlayerActivity
-          val customButton by viewModel.primaryButton.collectAsState()
-          val customButtonTitle by viewModel.primaryButtonTitle.collectAsState()
-          val aspectRatio by playerPreferences.videoAspect.collectAsState()
-          BottomRightPlayerControls(
-            customButton = customButton,
-            customButtonTitle = customButtonTitle,
-            isPipAvailable = activity?.isPipSupported == true,
-            onPipClick = {
-              activity?.let { act ->
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                  act.enterPictureInPictureMode(act.createPipParams())
-                } else {
-                  @Suppress("DEPRECATION")
-                  act.enterPictureInPictureMode()
-                }
-              }
+            exit = if (!reduceMotion) {
+              slideOutHorizontally(ExitOffsetSpec) { -it } + fadeOut(ExitFloatSpec)
+            } else {
+              fadeOut(ExitFloatSpec)
             },
-            onAspectClick = {
-              viewModel.changeVideoAspect(
-                when (aspectRatio) {
-                  VideoAspect.Fit -> VideoAspect.Stretch
-                  VideoAspect.Stretch -> VideoAspect.Crop
-                  VideoAspect.Crop -> VideoAspect.Fit
+            modifier = Modifier.weight(1f),
+          ) {
+            val mediaTitle by MpvEngine.propString["media-title"].collectAsState()
+            TopLeftPlayerControls(
+              mediaTitle = mediaTitle ?: "",
+              onBackClick = onBackPress,
+            )
+          }
+
+          AnimatedVisibility(
+            controlsShown && !areControlsLocked,
+            enter = if (!reduceMotion) {
+              slideInHorizontally(EnterOffsetSpec) { it } + fadeIn(EnterFloatSpec)
+            } else {
+              fadeIn(EnterFloatSpec)
+            },
+            exit = if (!reduceMotion) {
+              slideOutHorizontally(ExitOffsetSpec) { it } + fadeOut(ExitFloatSpec)
+            } else {
+              fadeOut(ExitFloatSpec)
+            },
+          ) {
+            val mpvDecoder by MpvEngine.propString["hwdec-current"].collectAsState()
+            val decoder = remember(mpvDecoder) { getDecoderFromValue(mpvDecoder ?: "auto") }
+            val chapters by viewModel.chapters.collectAsState()
+            val showChaptersButton by playerPreferences.showChaptersButton.collectAsState()
+            TopRightPlayerControls(
+              decoder = decoder,
+              onDecoderClick = { viewModel.cycleDecoders() },
+              onDecoderLongClick = { onOpenSheet(Sheets.Decoders) },
+              isChaptersVisible = showChaptersButton && chapters.isNotEmpty(),
+              onChaptersClick = { onOpenSheet(Sheets.Chapters) },
+              onSubtitlesClick = { onOpenSheet(Sheets.SubtitleTracks) },
+              onSubtitlesLongClick = { onOpenPanel(Panels.SubtitleSettings) },
+              onAudioClick = { onOpenSheet(Sheets.AudioTracks) },
+              onAudioLongClick = { onOpenPanel(Panels.AudioDelay) },
+              onMoreClick = { onOpenSheet(Sheets.More) },
+              onMoreLongClick = { onOpenPanel(Panels.VideoFilters) },
+            )
+          }
+        }
+
+        // Bottom controls stack
+        Column(
+          modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .padding(bottom = spacing.medium),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+          ) {
+            AnimatedVisibility(
+              controlsShown && !areControlsLocked,
+              enter = if (!reduceMotion) {
+                slideInHorizontally(EnterOffsetSpec) { -it } + fadeIn(EnterFloatSpec)
+              } else {
+                fadeIn(EnterFloatSpec)
+              },
+              exit = if (!reduceMotion) {
+                slideOutHorizontally(ExitOffsetSpec) { -it } + fadeOut(ExitFloatSpec)
+              } else {
+                fadeOut(ExitFloatSpec)
+              },
+              modifier = Modifier.weight(1f),
+            ) {
+              val playbackSpeed by MpvEngine.propFloat["speed"].collectAsState()
+              val currentChapter by MpvEngine.propInt["chapter"].collectAsState()
+              val chapters by viewModel.chapters.collectAsState()
+              val showChapterIndicator by playerPreferences.currentChaptersIndicator.collectAsState()
+              BottomLeftPlayerControls(
+                playbackSpeed = playbackSpeed ?: playerPreferences.defaultSpeed.get(),
+                showChapterIndicator = showChapterIndicator,
+                currentChapter = chapters.getOrNull(currentChapter ?: 0),
+                onLockControls = viewModel::lockControls,
+                onCycleRotation = viewModel::cycleScreenRotations,
+                onPlaybackSpeedChange = {
+                  MpvEngine.setPropertyFloat("speed", it)
+                  playerPreferences.defaultSpeed.set(it)
+                },
+                onOpenSheet = onOpenSheet,
+              )
+            }
+
+            AnimatedVisibility(
+              controlsShown && !areControlsLocked,
+              enter = if (!reduceMotion) {
+                slideInHorizontally(EnterOffsetSpec) { it } + fadeIn(EnterFloatSpec)
+              } else {
+                fadeIn(EnterFloatSpec)
+              },
+              exit = if (!reduceMotion) {
+                slideOutHorizontally(ExitOffsetSpec) { it } + fadeOut(ExitFloatSpec)
+              } else {
+                fadeOut(ExitFloatSpec)
+              },
+            ) {
+              val activity = LocalActivity.current as? PlayerActivity
+              val customButton by viewModel.primaryButton.collectAsState()
+              val customButtonTitle by viewModel.primaryButtonTitle.collectAsState()
+              val aspectRatio by playerPreferences.videoAspect.collectAsState()
+              BottomRightPlayerControls(
+                customButton = customButton,
+                customButtonTitle = customButtonTitle,
+                isPipAvailable = activity?.isPipSupported == true,
+                onPipClick = {
+                  activity?.let { act ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      act.enterPictureInPictureMode(act.createPipParams())
+                    } else {
+                      @Suppress("DEPRECATION")
+                      act.enterPictureInPictureMode()
+                    }
+                  }
+                },
+                onAspectClick = {
+                  viewModel.changeVideoAspect(
+                    when (aspectRatio) {
+                      VideoAspect.Fit -> VideoAspect.Stretch
+                      VideoAspect.Stretch -> VideoAspect.Crop
+                      VideoAspect.Crop -> VideoAspect.Fit
+                    },
+                  )
                 },
               )
-            },
-          )
-        }
+            }
+          }
 
-        // Bottom left controls
-        AnimatedVisibility(
-          controlsShown && !areControlsLocked,
-          enter = if (!reduceMotion) {
-            slideInHorizontally(playerControlsEnterAnimationSpec()) { -it } +
-              fadeIn(playerControlsEnterAnimationSpec())
-          } else {
-            fadeIn(playerControlsEnterAnimationSpec())
-          },
-          exit = if (!reduceMotion) {
-            slideOutHorizontally(playerControlsExitAnimationSpec()) { -it } +
-              fadeOut(playerControlsExitAnimationSpec())
-          } else {
-            fadeOut(playerControlsExitAnimationSpec())
-          },
-          modifier = Modifier.constrainAs(bottomLeftControls) {
-            bottom.linkTo(seekbar.top)
-            start.linkTo(seekbar.start)
-            width = Dimension.fillToConstraints
-            end.linkTo(bottomRightControls.start)
-          },
-        ) {
-          val playbackSpeed by MpvEngine.propFloat["speed"].collectAsState()
-          val currentChapter by MpvEngine.propInt["chapter"].collectAsState()
-          val chapters by viewModel.chapters.collectAsState()
-          val showChapterIndicator by playerPreferences.currentChaptersIndicator.collectAsState()
-          BottomLeftPlayerControls(
-            playbackSpeed = playbackSpeed ?: playerPreferences.defaultSpeed.get(),
-            showChapterIndicator = showChapterIndicator,
-            currentChapter = chapters.getOrNull(currentChapter ?: 0),
-            onLockControls = viewModel::lockControls,
-            onCycleRotation = viewModel::cycleScreenRotations,
-            onPlaybackSpeedChange = {
-              MpvEngine.setPropertyFloat("speed", it)
-              playerPreferences.defaultSpeed.set(it)
+          AnimatedVisibility(
+            visible = (controlsShown || seekBarShown) && !areControlsLocked,
+            enter = if (!reduceMotion) {
+              slideInVertically(EnterOffsetSpec) { it } + fadeIn(EnterFloatSpec)
+            } else {
+              fadeIn(EnterFloatSpec)
             },
-            onOpenSheet = onOpenSheet,
-          )
+            exit = if (!reduceMotion) {
+              slideOutVertically(ExitOffsetSpec) { it } + fadeOut(ExitFloatSpec)
+            } else {
+              fadeOut(ExitFloatSpec)
+            },
+          ) {
+            // Scoped inside AnimatedVisibility so time-pos/remaining/cache updates never recompose
+            // anything during playback when controls and seekbar are hidden.
+            val position by MpvEngine.propInt["time-pos"].collectAsState()
+            val duration by MpvEngine.propInt["duration"].collectAsState()
+            val invertDuration by playerPreferences.invertDuration.collectAsState()
+            val readAhead by MpvEngine.propFloat["demuxer-cache-time"].collectAsState()
+            val remaining by MpvEngine.propFloat["playtime-remaining"].collectAsState()
+            val preciseSeeking by playerPreferences.preciseSeeking.collectAsState()
+            val chapters by viewModel.chapters.collectAsState()
+            SeekbarWithTimers(
+              position = position?.toFloat() ?: 0f,
+              duration = duration?.toFloat() ?: 0f,
+              remaining = remaining ?: 0f,
+              readAheadValue = readAhead ?: 0f,
+              onValueChange = {
+                isSeeking = true
+                viewModel.seekTo(it.toInt(), preciseSeeking)
+              },
+              onValueChangeFinished = { isSeeking = false },
+              timersInverted = Pair(false, invertDuration),
+              durationTimerOnCLick = { playerPreferences.invertDuration.set(!invertDuration) },
+              positionTimerOnClick = {},
+              chapters = chapters,
+            )
+          }
         }
       }
     }
@@ -708,13 +659,3 @@ private fun PlayerSheetsHost(
     onDismissRequest = { onOpenSheet(Sheets.None) },
   )
 }
-
-fun <T> playerControlsExitAnimationSpec(): FiniteAnimationSpec<T> = tween(
-  durationMillis = 300,
-  easing = FastOutSlowInEasing,
-)
-
-fun <T> playerControlsEnterAnimationSpec(): FiniteAnimationSpec<T> = tween(
-  durationMillis = 100,
-  easing = LinearOutSlowInEasing,
-)

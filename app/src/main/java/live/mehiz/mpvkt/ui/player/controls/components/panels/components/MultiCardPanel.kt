@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PageSize
@@ -38,7 +40,6 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.constraintlayout.compose.ConstraintLayout
 import live.mehiz.mpvkt.ui.player.controls.CARDS_MAX_WIDTH
 import live.mehiz.mpvkt.ui.theme.spacing
 
@@ -55,17 +56,14 @@ fun MultiCardPanel(
   val orientation = LocalConfiguration.current.orientation
   val cards = remember { movableContentOf { p1: Int, p2: Modifier -> cards(p1, p2) } }
 
-  ConstraintLayout(modifier = modifier.fillMaxSize()) {
-    val settingsCards = createRef()
-
+  Box(modifier = modifier.fillMaxSize()) {
     val pagerState = rememberPagerState { cardCount }
     if (orientation == ORIENTATION_PORTRAIT) {
       Column(
-        modifier = Modifier.constrainAs(settingsCards) {
-          top.linkTo(parent.top, 32.dp)
-          start.linkTo(parent.start)
-        },
-        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.extraSmall)
+        modifier = Modifier
+          .align(Alignment.TopStart)
+          .padding(top = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.extraSmall),
       ) {
         TopAppBar(
           title = {
@@ -97,10 +95,8 @@ fun MultiCardPanel(
         horizontalAlignment = Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.smaller),
         modifier = Modifier
-          .constrainAs(settingsCards) {
-            top.linkTo(parent.top)
-            end.linkTo(parent.end, 32.dp)
-          }
+          .align(Alignment.TopEnd)
+          .padding(end = 32.dp)
           .verticalScroll(rememberScrollState()),
       ) {
         Spacer(Modifier.height(16.dp))

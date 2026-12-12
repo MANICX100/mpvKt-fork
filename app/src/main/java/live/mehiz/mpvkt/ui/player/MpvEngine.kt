@@ -41,8 +41,6 @@ object MpvEngine {
     withMpv { it.command(*cmd) }
   }
 
-  fun commandNode(vararg cmd: String): MPVNode? = withMpv { it.commandNode(*cmd) }
-
   fun setOptionString(name: String, value: String): Int =
     withMpv { it.setOptionString(name, value) } ?: -1
 
@@ -71,16 +69,6 @@ object MpvEngine {
   fun getPropertyFloat(property: String): Float? = withMpv { it.getPropertyFloat(property) }
   fun setPropertyFloat(property: String, value: Float) {
     withMpv { it.setPropertyFloat(property, value) }
-  }
-
-  fun getPropertyLong(property: String): Long? = withMpv { it.getPropertyLong(property) }
-  fun setPropertyLong(property: String, value: Long) {
-    withMpv { it.setPropertyLong(property, value) }
-  }
-
-  fun getPropertyNode(property: String): MPVNode? = withMpv { it.getPropertyNode(property) }
-  fun setPropertyNode(property: String, node: MPVNode) {
-    withMpv { it.setPropertyNode(property, node) }
   }
 
   fun observeProperty(property: String, format: Int) {
