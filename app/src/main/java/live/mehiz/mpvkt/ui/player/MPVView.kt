@@ -1,6 +1,10 @@
 package live.mehiz.mpvkt.ui.player
 
 import android.content.Context
+import android.media.MediaCodecList
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.system.Os
@@ -26,6 +30,7 @@ import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.reflect.KProperty
 
 @Suppress("TooManyFunctions")
@@ -42,6 +47,89 @@ class MPVView(context: Context, attributes: AttributeSet? = null) : BaseMPVView(
 
   private var lastSurfaceFrameRate = 0f
   private var requestedFrameRate = 0f
+  private var directAspect = 0.0
+
+  // The embedded VO only accepts MediaCodec buffers. It cannot composite
+  // subtitles, effects or the mpv OSD. Keep the GPU for those sessions.
+  fun probeDirectOutput(uri: Uri): Double {
+    val prefs = decoderPreferences
+    val compatible = prefs.tryHWDecoding.get() && !prefs.useYUV420P.get() &&
+      prefs.debanding.get() == Debanding.None && prefs.sharpenFilter.get() == 0f &&
+      VideoFilters.entries.none { it.preference(prefs).get() != 0 } &&
+      advancedPreferences.enabledStatisticsPage.get() == 0 &&
+      advancedPreferences.mpvConfStorageUri.get().isBlank() &&
+      advancedPreferences.mpvConf.get() == advancedPreferences.mpvConf.defaultValue() &&
+      playerPreferences.videoAspect.get() == VideoAspect.Fit
+    if (!compatible || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0.0
+    return runCatching { directVideoAspect(uri) }.getOrDefault(0.0)
+  }
+
+  fun enableDirectOutput(aspect: Double) {
+    if (aspect <= 0.0 || !aspect.isFinite()) return
+    directAspect = aspect
+    // MediaCodec already queues frames on the direct surface.
+    // Keep the threaded demuxer for concurrent audio and video reads.
+    mpv.setPropertyString("vd-queue-enable", "no")
+    setVo("mediacodec_embed")
+    requestLayout()
+  }
+
+  @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+  private fun directVideoAspect(uri: Uri): Double {
+    val extractor = MediaExtractor()
+    try {
+      extractor.setDataSource(context, uri, null)
+      val tracks = List(extractor.trackCount) { extractor.getTrackFormat(it) }
+      val video = tracks.singleOrNull { it.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == false }
+        ?: return 0.0
+      val mime = video.getString(MediaFormat.KEY_MIME)
+      val compatible = (mime == MediaFormat.MIMETYPE_VIDEO_AVC || mime == MediaFormat.MIMETYPE_VIDEO_HEVC) &&
+        video.getInteger(MediaFormat.KEY_ROTATION, 0) == 0
+      val codecs = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+      val decoder = codecs.findDecoderForFormat(video)
+      val hardware = codecs.codecInfos.any { it.name == decoder && it.isHardwareAccelerated }
+      return if (compatible && hardware) {
+        video.getInteger(MediaFormat.KEY_WIDTH).toDouble() / video.getInteger(MediaFormat.KEY_HEIGHT)
+      } else {
+        0.0
+      }
+    } finally {
+      extractor.release()
+    }
+  }
+
+  // The platform can advertise a decoder which fails to open at runtime.
+  fun verifyDirectOutput() {
+    if (directAspect > 0.0 && mpv.getPropertyString("hwdec-current") != "mediacodec") {
+      useGpu()
+      mpv.setPropertyString("vid", "auto")
+    }
+  }
+
+  fun useGpu() {
+    if (directAspect == 0.0) return
+    directAspect = 0.0
+    mpv.setPropertyString("vd-queue-enable", "yes")
+    setVo("gpu")
+    requestLayout()
+  }
+
+  fun updateDirectAspect(aspect: Double) {
+    if (!aspect.isFinite()) return
+    if (directAspect > 0.0 && aspect > 0.0 && aspect != directAspect) {
+      directAspect = aspect
+      requestLayout()
+    }
+  }
+
+  override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+    super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    if (directAspect > 0.0) {
+      val w = measuredWidth
+      val h = measuredHeight
+      setMeasuredDimension(minOf(w, (h * directAspect).roundToInt()), minOf(h, (w / directAspect).roundToInt()))
+    }
+  }
 
   fun initializePlayer(configDir: String, cacheDir: String) {
     // Point Fontconfig to app-internal fonts.conf + cacheDir before mpv initializes
@@ -308,6 +396,8 @@ class MPVView(context: Context, attributes: AttributeSet? = null) : BaseMPVView(
   }
 
   private val observedProps = mapOf(
+    "sid" to MPV.mpvFormat.MPV_FORMAT_STRING,
+    "secondary-sid" to MPV.mpvFormat.MPV_FORMAT_STRING,
     "pause" to MPV.mpvFormat.MPV_FORMAT_FLAG,
     "video-params/aspect" to MPV.mpvFormat.MPV_FORMAT_DOUBLE,
     "container-fps" to MPV.mpvFormat.MPV_FORMAT_DOUBLE,

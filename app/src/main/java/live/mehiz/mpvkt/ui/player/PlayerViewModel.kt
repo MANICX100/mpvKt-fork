@@ -168,10 +168,16 @@ class PlayerViewModel(
     }
   }
 
+  fun useGpu() {
+    activityRef.get()?.player?.useGpu()
+  }
+
   fun cycleDecoders() {
+    val current = MpvEngine.getPropertyString("hwdec-current") ?: return
+    useGpu()
     MpvEngine.setPropertyString(
       "hwdec",
-      when (Decoder.getDecoderFromValue(MpvEngine.getPropertyString("hwdec-current") ?: return)) {
+      when (Decoder.getDecoderFromValue(current)) {
         Decoder.HWPlus -> Decoder.HW.value
         Decoder.HW -> Decoder.SW.value
         Decoder.SW -> Decoder.HWPlus.value
@@ -315,6 +321,7 @@ class PlayerViewModel(
   }
 
   fun changeVideoAspect(aspect: VideoAspect) {
+    if (aspect != VideoAspect.Fit) useGpu()
     val (pan, ratio) = when (aspect) {
       VideoAspect.Crop -> 1.0 to -1.0
       VideoAspect.Fit -> 0.0 to -1.0

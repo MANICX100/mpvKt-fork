@@ -44,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -530,20 +531,23 @@ fun PlayerControls(
               fadeOut(ExitFloatSpec)
             },
           ) {
-            // Scoped inside AnimatedVisibility so time-pos/remaining/cache updates never recompose
-            // anything during playback when controls and seekbar are hidden.
-            val position by MpvEngine.propInt["time-pos"].collectAsState()
+            // libmpv observers outlive Compose collectors. Sample the changing
+            // clocks only while the seekbar is present to avoid per-frame JNI.
+            val clocks by produceState(initialValue = remember { SeekbarClocks() }) {
+              while (true) {
+                value = SeekbarClocks()
+                delay(250)
+              }
+            }
             val duration by MpvEngine.propInt["duration"].collectAsState()
             val invertDuration by playerPreferences.invertDuration.collectAsState()
-            val readAhead by MpvEngine.propFloat["demuxer-cache-time"].collectAsState()
-            val remaining by MpvEngine.propFloat["playtime-remaining"].collectAsState()
             val preciseSeeking by playerPreferences.preciseSeeking.collectAsState()
             val chapters by viewModel.chapters.collectAsState()
             SeekbarWithTimers(
-              position = position?.toFloat() ?: 0f,
+              position = clocks.position,
               duration = duration?.toFloat() ?: 0f,
-              remaining = remaining ?: 0f,
-              readAheadValue = readAhead ?: 0f,
+              remaining = clocks.remaining,
+              readAheadValue = clocks.readAhead,
               onValueChange = {
                 isSeeking = true
                 viewModel.seekTo(it.toInt(), preciseSeeking)
@@ -567,6 +571,9 @@ fun PlayerControls(
     )
 
     val panel by viewModel.panelShown.collectAsState()
+    LaunchedEffect(panel) {
+      if (panel == Panels.VideoFilters) viewModel.useGpu()
+    }
     PlayerPanels(
       panelShown = panel,
       onDismissRequest = { onOpenPanel(Panels.None) },
@@ -595,6 +602,12 @@ private fun DoubleTapSeekOverlay(
     interactionSource = interactionSource,
   )
 }
+
+private data class SeekbarClocks(
+  val position: Float = MpvEngine.getPropertyFloat("time-pos") ?: 0f,
+  val remaining: Float = MpvEngine.getPropertyFloat("playtime-remaining") ?: 0f,
+  val readAhead: Float = MpvEngine.getPropertyFloat("demuxer-cache-time") ?: 0f,
+)
 
 private fun Set<String>.sortedSpeeds() =
   mapNotNull { it.toFloatOrNull()?.takeIf { speed -> speed in 0.01f..6f } }.distinct().sorted()
@@ -644,7 +657,10 @@ private fun PlayerSheetsHost(
       viewModel.unpause()
     },
     decoder = decoder,
-    onUpdateDecoder = { MpvEngine.setPropertyString("hwdec", it.value) },
+    onUpdateDecoder = {
+      viewModel.useGpu()
+      MpvEngine.setPropertyString("hwdec", it.value)
+    },
     speed = playbackSpeed ?: playerPreferences.defaultSpeed.get(),
     onSpeedChange = { MpvEngine.setPropertyFloat("speed", it.toFixed(2)) },
     onMakeDefaultSpeed = { playerPreferences.defaultSpeed.set(it.toFixed(2)) },

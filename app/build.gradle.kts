@@ -22,8 +22,8 @@ android {
     applicationId = "com.manicx100.mpvktfork"
     minSdk = 24
     targetSdk = 36
-    versionCode = 9
-    versionName = "9"
+    versionCode = 10
+    versionName = "10"
 
     vectorDrawables {
       useSupportLibrary = true

@@ -22,7 +22,7 @@ class PlayerObserver(
   }
 
   override fun eventProperty(property: String, value: String) {
-    if (property.startsWith("user-data/mpvkt/")) {
+    if (property == "sid" || property == "secondary-sid" || property.startsWith("user-data/mpvkt/")) {
       activity.runOnUiThread { activity.onObserverEvent(property, value) }
     }
   }

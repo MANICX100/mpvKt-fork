@@ -1,6 +1,7 @@
 package live.mehiz.mpvkt.ui.player.controls.components.sheets
 
 import android.text.format.DateUtils
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -62,6 +63,7 @@ import live.mehiz.mpvkt.preferences.PlayerPreferences
 import live.mehiz.mpvkt.preferences.preference.collectAsState
 import live.mehiz.mpvkt.presentation.components.PlayerSheet
 import live.mehiz.mpvkt.ui.player.MpvEngine
+import live.mehiz.mpvkt.ui.player.PlayerActivity
 import live.mehiz.mpvkt.ui.player.execute
 import live.mehiz.mpvkt.ui.player.executeLongClick
 import live.mehiz.mpvkt.ui.theme.spacing
@@ -77,6 +79,7 @@ fun MoreSheet(
   customButtons: ImmutableList<CustomButtonEntity>,
   modifier: Modifier = Modifier,
 ) {
+  val activity = LocalActivity.current as? PlayerActivity
   val advancedPreferences = koinInject<AdvancedPreferences>()
   val audioPreferences = koinInject<AudioPreferences>()
   val playerPreferences = koinInject<PlayerPreferences>()
@@ -168,6 +171,7 @@ fun MoreSheet(
               )
             },
             onClick = {
+              if (page != 0) activity?.player?.useGpu()
               if ((page == 0) xor (statisticsPage == 0)) {
                 MpvEngine.command("script-binding", "stats/display-stats-toggle")
               }

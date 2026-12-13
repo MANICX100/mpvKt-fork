@@ -21,6 +21,7 @@ import android.os.IBinder
 import android.provider.MediaStore
 import android.util.Log
 import android.util.Rational
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -49,6 +50,7 @@ import `is`.xyz.mpv.Utils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -81,12 +83,13 @@ class PlayerActivity : ComponentActivity() {
   private val controlsView by lazy { ComposeView(this) }
   private val rootLayout by lazy {
     FrameLayout(this).apply {
+      setBackgroundColor(android.graphics.Color.BLACK)
       fitsSystemWindows = false
       val matchParent = FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT,
       )
-      addView(player, matchParent)
+      addView(player, FrameLayout.LayoutParams(matchParent.width, matchParent.height, Gravity.CENTER))
       addView(controlsView, matchParent)
     }
   }
@@ -140,6 +143,8 @@ class PlayerActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     setContentView(rootLayout)
 
+    val initialIntent = intent
+    val probe = probeLocalVideo(initialIntent)
     setupMPV()
     perfBoostHandle = NativePerfBridge.beginPlaybackBoost()
     setupAudio()
@@ -157,9 +162,14 @@ class PlayerActivity : ComponentActivity() {
         }
       }
     }
-    getPlayableUri(intent)?.let {
-      configurePlayback(it)
-      player.playFile(it)
+    lifecycleScope.launch {
+      val aspect = probe?.await() ?: 0.0
+      if (player.isExiting || initialIntent !== intent) return@launch
+      getPlayableUri(intent)?.let {
+        configurePlayback(it)
+        if (localPlayback) player.enableDirectOutput(aspect)
+        player.playFile(it)
+      }
     }
     setOrientation()
 
@@ -182,6 +192,16 @@ class PlayerActivity : ComponentActivity() {
     }
   }
 
+  private fun probeLocalVideo(intent: Intent) = intent.data?.takeIf { uri ->
+    val media = uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY &&
+      uri.pathSegments.getOrNull(1) in listOf("video", "file")
+    val local = uri.scheme == "file" || media
+    val mp4 = intent.type == "video/mp4" || uri.path?.endsWith(".mp4", ignoreCase = true) == true
+    val speed = requestedSpeed() ?: playerPreferences.defaultSpeed.get().toDouble()
+    val eligible = local && mp4 && speed <= 1.0
+    eligible && intent.action == Intent.ACTION_VIEW && !intent.hasExtra("subs")
+  }?.let { lifecycleScope.async(Dispatchers.IO) { player.probeDirectOutput(it) } }
+
   private fun getPlayableUri(intent: Intent): String? {
     val uri = parsePathFromIntent(intent)
     return if (uri?.startsWith("content://") == true) uri.toUri().openContentFd(this) else uri
@@ -202,10 +222,13 @@ class PlayerActivity : ComponentActivity() {
     updateReadahead(speed)
   }
 
-  // mpv measures readahead in media seconds. Preserve a second of local
-  // playback at higher speeds without allocating four seconds at normal speed.
+  // Scale the threaded demuxer reserve with playback speed.
   private fun updateReadahead(speed: Double) {
-    val seconds = if (localPlayback) speed.coerceIn(1.0, 6.0) else 3.0
+    val seconds = when {
+      !localPlayback -> 3.0
+      speed <= 1.0 -> 0.125
+      else -> speed.coerceAtMost(6.0)
+    }
     MpvEngine.setPropertyDouble("demuxer-readahead-secs", seconds)
   }
 
@@ -786,6 +809,7 @@ class PlayerActivity : ComponentActivity() {
 
   internal fun onObserverEvent(property: String, value: String) {
     if (player.isExiting) return
+    if ((property == "sid" || property == "secondary-sid") && value.toIntOrNull() != null) player.useGpu()
     when (property.substringBeforeLast("/")) {
       "user-data/mpvkt" -> viewModel.handleLuaInvocation(property, value)
     }
@@ -796,6 +820,7 @@ class PlayerActivity : ComponentActivity() {
     if (player.isExiting) return
     when (property) {
       "video-params/aspect" -> {
+        player.updateDirectAspect(value)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isPipSupported) {
           setPictureInPictureParams(createPipParams())
         }
@@ -807,6 +832,8 @@ class PlayerActivity : ComponentActivity() {
       }
 
       "speed" -> {
+        // The direct surface can block the decoder when playback outruns the display.
+        if (value > 1.0) player.useGpu()
         lastPlaybackSpeed = value
         monitorSpeed(value)
         if (localPlayback) updateReadahead(value)
@@ -835,6 +862,7 @@ class PlayerActivity : ComponentActivity() {
 
       MPV.mpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
         player.isExiting = false
+        player.verifyDirectOutput()
         MpvEngine.getPropertyDouble("container-fps")?.let { lastContainerFps = it }
         MpvEngine.getPropertyDouble("speed")?.let { lastPlaybackSpeed = it }
         monitorSpeed(lastPlaybackSpeed)
@@ -938,6 +966,7 @@ class PlayerActivity : ComponentActivity() {
     getPlayableUri(intent)?.let {
       restoreJob?.cancel()
       setIntent(intent)
+      player.useGpu()
       configurePlayback(it)
       MpvEngine.command("loadfile", it)
     }

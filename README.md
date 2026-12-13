@@ -33,7 +33,8 @@ This is a fork of [abdallahmehiz/mpvKt](https://github.com/abdallahmehiz/mpvKt) 
 
 ## What's different
 
-- Upgraded `mpv-android-lib 0.2.2` (`mpv v0.42.0-dev`, `FFmpeg Lavc63`, `libplacebo v7.399.0`, `hwdec_aimagereader`) with native NDK `AMediaCodec` (`ndk_codec=1`, `operating_rate=240`) and zero-copy `vo=gpu` + `gpu-dumb-mode`
+- On Android 10 and newer, eligible local AVC and HEVC MP4s at up to 1× play directly from MediaCodec to the display surface. The player uses GPU rendering for faster playback, subtitles, filters, custom mpv configurations and nonstandard aspect settings.
+- `mpv-android-lib 0.2.2` (`mpv v0.42.0-dev`, `FFmpeg Lavc63`, `libplacebo v7.399.0`, `hwdec_aimagereader`) with native NDK `AMediaCodec` (`ndk_codec=1`, `operating_rate=240`)
 - Zig native accelerator (`libmpvkt_native.so`) for zero-alloc hardware/SIMD probing, `PR_SET_TIMERSLACK=1`, Android ADPF performance hint sessions, and fast Linux FD/media path resolution
 - Audio-clock synchronization with 1× as the default. Tap the speed button to cycle through your presets, including 1.1×, 2×, 2.5×, 3× and 4× on new installs. Long-press to edit presets or set a default.
 - Local playback adjusts read-ahead with speed. If video falls behind audio at high speed, the player can lower the rate for that session and show a message. See the [physical-device benchmarks](docs/playback-benchmark.md) for limits and test instructions.

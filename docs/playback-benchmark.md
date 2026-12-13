@@ -78,3 +78,37 @@ These are single-run observations with diagnostic logging disabled. Each player 
 | Fork v9 | 23.97 | 185 | 59.97 | 174 | 111 | 128 |
 
 Normal-speed presentation rates were effectively tied. VLC used the least memory and CPU. At 4× on 4K24, the fork averaged 61.85 presentations/s and stock mpv averaged 9.10. VLC logged late pictures and returned only 0.22 seconds of usable presentation timestamps, too little for a comparison. The fork launched at 4× with diagnostics enabled. The other players switched to 4× by keyboard shortcut after launch, confirmed via Android media sessions. The trials used different sampling durations and the other players did not expose equivalent A/V error counters. Results can vary with device, thermal conditions, display policy and input file.
+
+## Version 10 resource comparison
+
+Run `bash tools/playback-cost.sh MEDIASTORE_VIDEO_ID` on an unlocked physical device with VLC and the preview installed. Complete onboarding for both apps first. Use the same local MP4 at 1×, with hardware decoding, audio enabled, no resume prompt and at least 30 seconds remaining. The script force-stops both apps between runs. It requires a device that exposes app CPU counters, AudioFlinger tracks and SurfaceFlinger layer timestamps to ADB.
+
+The script runs VLC first, then the fork twice, then VLC again. Each cold start contributes four proportional set size (PSS) samples, starting seven seconds after launch. CPU is the change in process user and system time between the first and fourth samples, divided by elapsed uptime. 100% means one busy CPU core. Both metrics exclude work in separate system services. The script checks for active audio and reports the presentation rate from snapshots of recent surface timestamps. Check that rates match the clip before comparing costs. These snapshots cannot establish continuous frame delivery or physical lip sync.
+
+On Android 10 and newer the fork probes eligible local MP4s before playback. With one unrotated AVC or HEVC video track, hardware decoding and default display settings, mpv can send decoded buffers straight to the video surface. Speeds above 1× use the GPU to avoid stalling the decoder when playback outpaces the display. The GPU path also handles effects, subtitles, custom configuration and aspect changes. Network streams keep the existing read-ahead settings.
+
+The same Xiaomi and 96-second clips used for version 9 gave these two-run means with diagnostics disabled. The comparison only covers 1×. The second VLC 4K60 launch was repeated because its overlay returned no video timestamps. The script now selects a surface with recent frame presentations.
+
+| Source | App | PSS (MiB) | CPU (% of one core) | Surface fps |
+| --- | --- | ---: | ---: | ---: |
+| 4K60 | Fork v10 | 101.69 | 16.62 | 59.97 |
+| 4K60 | VLC 3.7.1 | 132.06 | 16.98 | 60.15 |
+| 4K24 | Fork v10 | 120.65 | 10.06 | 23.98 |
+| 4K24 | VLC 3.7.1 | 121.55 | 9.61 | 23.98 |
+
+The largest difference was 30.37 MiB less app memory on 4K60. CPU differences were small and changed direction across the two clips. The 4K24 memory measurements overlapped across runs. Two runs on one device cannot establish a consistent lead.
+
+### Version 10 playback speeds
+
+Each cell shows **output drops / peak sampled A/V error in elapsed milliseconds** for a separate 12-second launch of the generated clip. The decoder counter stayed at zero. Both series failed the strict zero-drop check.
+
+| Requested | 4K24 | 4K60 |
+| --- | ---: | ---: |
+| 1× | 0 / 0.040 | 0 / 0.019 |
+| 1.1× | 0 / 0.034 | 1 / 0.013 |
+| 2× | 0 / 0.094 | 2 / 0.012 |
+| 2.5× | 0 / 0.264 | 4 / 0.077 |
+| 3× | 0 / 0.018 | 4 / 0.164 |
+| 4× | 69 / 21.116 | 87 / 45.000, reduced to 3× |
+
+A separate live test tapped through all nine speed presets above 1× on 4K24. It reached 4× with zero reported drops over the short sequence. The cold starts show why a few seconds of playback at a new rate are insufficient to establish sustained performance. Above 1× the player keeps version 9's read-ahead because a smaller reserve increased 4K24 output drops in paired tests.
