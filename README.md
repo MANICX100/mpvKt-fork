@@ -29,7 +29,7 @@
 
 A media player for Android based on [mpv-android](https://github.com/mpv-android/mpv-android) aiming to provide a *nicer* user interface over the original.
 
-This is a fork of [abdallahmehiz/mpvKt](https://github.com/abdallahmehiz/mpvKt) with key changes for personal use.
+**Dan Kendall is the author and maintainer of mpvKt-fork.** This fork builds on [mpvKt](https://github.com/abdallahmehiz/mpvKt) by Abdallah Mehiz and contributors.
 
 ## What's different
 
@@ -56,7 +56,9 @@ Java 21 is required for building. [Adoptium Temurin JDK 21](https://adoptium.net
 
 ## License
 
-This project is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for the full text.
+Copyright © 2026 Dan Kendall for his original contributions to mpvKt-fork.
+
+Dan Kendall offers his original contributions under the [MIT License](LICENSE-MIT) or the [Apache License 2.0](LICENSE), at your choice. The combined app source remains available under Apache 2.0. The MIT grant covers only work Dan Kendall owns. Upstream mpvKt code and assets retain their original terms, and bundled libraries retain their respective licences.
 
 ## Contributing
 

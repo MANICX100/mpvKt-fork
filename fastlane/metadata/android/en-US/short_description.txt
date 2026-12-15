@@ -1,1 +1,1 @@
-A media player based on the popular commandline media player mpv.
+Play video with mpv, adjustable speed presets and gesture controls
