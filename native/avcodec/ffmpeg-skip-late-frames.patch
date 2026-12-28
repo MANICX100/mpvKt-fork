@@ -1,0 +1,134 @@
+diff --git a/libavcodec/libdav1d.c b/libavcodec/libdav1d.c
+index 0f713ef..4f35c84 100644
+--- a/libavcodec/libdav1d.c
++++ b/libavcodec/libdav1d.c
+@@ -199,6 +199,17 @@ static av_cold int libdav1d_parse_extradata(AVCodecContext *c)
+     return 0;
+ }
+ 
++static enum Dav1dDecodeFrameType libdav1d_frame_type(const AVCodecContext *c)
++{
++    if (c->skip_frame >= AVDISCARD_NONKEY)
++        return DAV1D_DECODEFRAMETYPE_KEY;
++    if (c->skip_frame >= AVDISCARD_NONINTRA)
++        return DAV1D_DECODEFRAMETYPE_INTRA;
++    if (c->skip_frame >= AVDISCARD_NONREF)
++        return DAV1D_DECODEFRAMETYPE_REFERENCE;
++    return DAV1D_DECODEFRAMETYPE_ALL;
++}
++
+ static av_cold int libdav1d_init(AVCodecContext *c)
+ {
+     Libdav1dContext *dav1d = c->priv_data;
+@@ -233,14 +244,7 @@ static av_cold int libdav1d_init(AVCodecContext *c)
+     av_log(c, AV_LOG_DEBUG, "Using %d threads, %d max_frame_delay\n",
+            s.n_threads, s.max_frame_delay);
+ 
+-#if FF_DAV1D_VERSION_AT_LEAST(6,8)
+-    if (c->skip_frame >= AVDISCARD_NONKEY)
+-        s.decode_frame_type = DAV1D_DECODEFRAMETYPE_KEY;
+-    else if (c->skip_frame >= AVDISCARD_NONINTRA)
+-        s.decode_frame_type = DAV1D_DECODEFRAMETYPE_INTRA;
+-    else if (c->skip_frame >= AVDISCARD_NONREF)
+-        s.decode_frame_type = DAV1D_DECODEFRAMETYPE_REFERENCE;
+-#endif
++    s.decode_frame_type = libdav1d_frame_type(c);
+ 
+     res = libdav1d_parse_extradata(c);
+     if (res < 0)
+@@ -330,6 +334,8 @@ static int libdav1d_receive_frame_internal(AVCodecContext *c, Dav1dPicture *p)
+         }
+     }
+ 
++    // Players change skip_frame between packets when video runs late.
++    dav1d_set_decode_frame_type(dav1d->c, libdav1d_frame_type(c));
+     res = dav1d_send_data(dav1d->c, data);
+     if (res < 0) {
+         if (res == AVERROR(EINVAL))
+diff --git a/libavcodec/mediacodecdec.c b/libavcodec/mediacodecdec.c
+index 0551370..89e2e0f 100644
+--- a/libavcodec/mediacodecdec.c
++++ b/libavcodec/mediacodecdec.c
+@@ -38,6 +38,7 @@
+ #include "decode.h"
+ #include "h264_parse.h"
+ #include "h264_ps.h"
++#include "hevc/hevcdec.h"
+ #include "hevc/parse.h"
+ #include "hevc/sei.h"
+ #include "hwconfig.h"
+@@ -60,6 +61,8 @@ typedef struct MediaCodecContext {
+     int use_ndk_codec;
+     // Ref. MediaFormat KEY_OPERATING_RATE
+     int operating_rate;
++    // Highest HEVC TemporalId the SPS allows, or -1 when unknown.
++    int hevc_max_tid;
+ } MediaCodecContext;
+ 
+ static av_cold int mediacodec_decode_close(AVCodecContext *avctx)
+@@ -244,6 +247,7 @@ static int hevc_set_extradata(AVCodecContext *avctx, FFAMediaFormat *format)
+         uint8_t *data;
+         int data_size;
+ 
++        ((MediaCodecContext *)avctx->priv_data)->hevc_max_tid = sps->max_sub_layers - 1;
+         avctx->profile = sps->ptl.general_ptl.profile_idc;
+         avctx->level   = sps->ptl.general_ptl.level_idc;
+ 
+@@ -320,6 +324,7 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
+     if (s->use_ndk_codec < 0)
+         s->use_ndk_codec = !av_jni_get_java_vm(avctx);
+ 
++    s->hevc_max_tid = -1;
+     format = ff_AMediaFormat_new(s->use_ndk_codec);
+     if (!format) {
+         av_log(avctx, AV_LOG_ERROR, "Failed to create media format\n");
+@@ -488,6 +493,40 @@ done:
+     return ret;
+ }
+ 
++/* Check whether an Annex B access unit can be dropped without breaking other
++ * frames. All slices of a picture agree, so the first one decides. */
++static int packet_is_nonref(const AVCodecContext *avctx, const AVPacket *pkt)
++{
++    const MediaCodecContext *s = avctx->priv_data;
++    const uint8_t *p = pkt->data, *end = p + pkt->size;
++
++    if (avctx->codec_id != AV_CODEC_ID_H264 && avctx->codec_id != AV_CODEC_ID_HEVC)
++        return 0;
++
++    while (end - p >= 5) {
++        if (p[0] || p[1] || p[2] != 1) {
++            p++;
++            continue;
++        }
++        p += 3;
++        if (avctx->codec_id == AV_CODEC_ID_H264) {
++            const int type = p[0] & 0x1f;
++            if (type >= 1 && type <= 5)
++                return !(p[0] & 0x60);
++            if (type == 7 || type == 8) // SPS, PPS
++                return 0;
++        } else {
++            const int type = (p[0] >> 1) & 0x3f;
++            // A higher temporal layer may still reference this picture.
++            if (type < 32)
++                return ff_hevc_nal_is_nonref(type) && (p[1] & 7) - 1 == s->hevc_max_tid;
++            if (type <= 34) // VPS, SPS, PPS
++                return 0;
++        }
++    }
++    return 0;
++}
++
+ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+ {
+     MediaCodecContext *s = avctx->priv_data;
+@@ -566,6 +605,8 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+         } else if (ret < 0) {
+             return ret;
+         }
++        if (avctx->skip_frame >= AVDISCARD_NONREF && packet_is_nonref(avctx, &s->buffered_pkt))
++            av_packet_unref(&s->buffered_pkt);
+     }
+ 
+     return AVERROR(EAGAIN);

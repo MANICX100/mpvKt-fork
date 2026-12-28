@@ -112,3 +112,39 @@ Each cell shows **output drops / peak sampled A/V error in elapsed milliseconds*
 | 4× | 69 / 21.116 | 87 / 45.000, reduced to 3× |
 
 A separate live test tapped through all nine speed presets above 1× on 4K24. It reached 4× with zero reported drops over the short sequence. The cold starts show why a few seconds of playback at a new rate are insufficient to establish sustained performance. Above 1× the player keeps version 9's read-ahead because a smaller reserve increased 4K24 output drops in paired tests.
+
+## Version 11: dav1d 1.6.0 and decoder choice
+
+No physical device was available. These results come from an x86-64 host with 24 threads and an Android 14 emulator with six virtual cores. They compare builds with each other and do not predict phone frame rates. Hardware MediaCodec decoding was not tested, because the emulator's codecs run in software.
+
+### dav1d on the host
+
+The version 10 library contained a dav1d snapshot five commits after 1.5.5. Both versions decoded the test clips to identical checksums. Times are medians of four runs, or twelve for 10-bit with four threads.
+
+| 1080p clip | Threads | Decode time (s) | Context switches | Peak memory (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| 60 fps 8-bit | 4 | 3.26 → 3.00 | 131,212 → 59,456 | 55.3 → 51.3 |
+| 60 fps 8-bit | 8 | 2.61 → 2.36 | 173,334 → 59,828 | 66.8 → 60.1 |
+| 60 fps 8-bit | 12 | 2.80 → 2.37 | 182,679 → 59,319 | 80.8 → 71.8 |
+| 24 fps 10-bit | 4 | 2.19 → 2.01 | 49,551 → 20,241 | 98.6 → 94.7 |
+| 24 fps 10-bit | 8 | 1.78 → 1.69 | 68,825 → 24,429 | 121.8 → 115.6 |
+| 24 fps 10-bit | 12 | 1.70 → 1.46 | 71,485 → 23,830 | 145.1 → 137.2 |
+
+The four-thread runs varied by up to 0.4 s, so treat those two rows as approximate. The ARM64 build matched the same checksums under QEMU, which verifies output but not speed.
+
+### AV1 1080p60 on the emulator
+
+Without AV1 hardware, version 10 used Android's software codec through MediaCodec. Version 11 uses dav1d. Each cell is one three-second sample with default settings.
+
+| Requested | Version 10 held | Version 10 frames shown | Version 11 held | Version 11 frames shown |
+| --- | ---: | ---: | ---: | ---: |
+| 1.1× | 1.1× | 99% | 1.1× | 99% |
+| 1.5× | 1.5× | 96% | 1.5× | 99% |
+| 3× | 2.25× | 91% | 3× | 98% |
+| 4× | 3× | 80% | 4× | 92% |
+
+Whole-system CPU fell from about 173% to 68% of one core at 1×, and from 230% to 96% at 1.5×. The app process itself uses more CPU and about 70 MiB more memory, because decoding moved into it from Android's codec service.
+
+### Skipping late frames
+
+Above 1×, mpv runs with `framedrop=decoder+vo`. When video is late, the decoder skips frames that no other frame references. A bitstream check confirmed that every remaining H.264 and HEVC frame stays bit-exact. With the emulator limited to two cores, H.264 through MediaCodec held 1.5× in both rounds, where version 10 fell to 1×. HEVC lag was lower in all six paired runs, although neither version held the requested speed. At 1× and below the previous drop policy applies.

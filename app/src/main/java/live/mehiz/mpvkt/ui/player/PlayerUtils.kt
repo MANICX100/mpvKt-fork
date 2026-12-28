@@ -14,7 +14,7 @@ internal fun Uri.openContentFd(context: Context): String? {
     val realPath = NativePerfBridge.resolveFdPath(fd) ?: Utils.findRealPath(fd)
     realPath?.also {
       ParcelFileDescriptor.adoptFd(fd).close()
-    } ?: "fd://$fd"
+    } ?: "fdclose://$fd"
   } catch (e: Exception) {
     runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
     Log.e(TAG, "Failed to resolve content FD", e)

@@ -1,0 +1,35 @@
+diff --git a/include/dav1d/dav1d.h b/include/dav1d/dav1d.h
+index 5e598ad..6d6f9cc 100644
+--- a/include/dav1d/dav1d.h
++++ b/include/dav1d/dav1d.h
+@@ -265,6 +265,15 @@ DAV1D_API void dav1d_close(Dav1dContext **c_out);
+  */
+ DAV1D_API void dav1d_flush(Dav1dContext *c);
+ 
++/**
++ * Change which frame types are decoded, starting with the next frame parsed.
++ * Must be called from the thread that calls dav1d_send_data().
++ *
++ * @param c    Input decoder instance.
++ * @param type New value for Dav1dSettings.decode_frame_type.
++ */
++DAV1D_API void dav1d_set_decode_frame_type(Dav1dContext *c, enum Dav1dDecodeFrameType type);
++
+ enum Dav1dEventFlags {
+     /**
+      * The last returned picture contains a reference to a new Sequence Header,
+diff --git a/src/lib.c b/src/lib.c
+index 4faaacc..7692010 100644
+--- a/src/lib.c
++++ b/src/lib.c
+@@ -532,6 +532,10 @@ error:
+     return res;
+ }
+ 
++void dav1d_set_decode_frame_type(Dav1dContext *const c, const enum Dav1dDecodeFrameType type) {
++    c->decode_frame_type = type;
++}
++
+ void dav1d_flush(Dav1dContext *const c) {
+     dav1d_data_unref_internal(&c->in);
+     if (c->out.p.frame_hdr)

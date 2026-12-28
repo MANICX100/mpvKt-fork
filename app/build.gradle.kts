@@ -2,6 +2,8 @@ import com.android.build.api.variant.FilterConfiguration
 import io.gitlab.arturbosch.detekt.Detekt
 import org.apache.commons.io.output.ByteArrayOutputStream
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.net.URI
+import java.security.MessageDigest
 
 plugins {
   alias(libs.plugins.ksp)
@@ -22,8 +24,8 @@ android {
     applicationId = "com.manicx100.mpvktfork"
     minSdk = 24
     targetSdk = 36
-    versionCode = 10
-    versionName = "10"
+    versionCode = 11
+    versionName = "11"
 
     vectorDrawables {
       useSupportLibrary = true
@@ -84,6 +86,8 @@ android {
         "/**/*.kotlin_builtins",
       )
     }
+    // The project's libavcodec.so replaces the copy in mpv-android-lib.
+    jniLibs.pickFirsts += "**/libavcodec.so"
   }
   val abiCodes = mapOf(
     "armeabi-v7a" to 1,
@@ -105,6 +109,7 @@ android {
   sourceSets {
     getByName("main") {
       jniLibs.srcDir(layout.buildDirectory.dir("generated/zigJniLibs"))
+      jniLibs.srcDir(layout.buildDirectory.dir("generated/avcodec/jniLibs"))
     }
   }
 }
@@ -183,8 +188,32 @@ val buildZigNativeLibs by tasks.registering {
   }
 }
 
+// libavcodec with dav1d 1.6.0. Build it from source with native/avcodec/build.sh
+// and pass -PavcodecArchive=/absolute/path/libavcodec.tar.xz to use a local copy.
+val avcodecVersion = "11"
+val avcodecSha256 = "f28c265cf92bf0bee151ce4715a928adda94ed909919a33ca5cb59774d3a328b"
+val fetchAvcodec by tasks.registering {
+  val localArchive = providers.gradleProperty("avcodecArchive")
+  val outDir = layout.buildDirectory.dir("generated/avcodec")
+  inputs.property("sha256", avcodecSha256)
+  inputs.property("localArchive", localArchive.orElse(""))
+  outputs.dir(outDir)
+
+  doLast {
+    val archive = localArchive.map(::File).getOrElse(File(temporaryDir, "libavcodec.tar.xz"))
+    if (!localArchive.isPresent) {
+      val url = "https://github.com/MANICX100/mpvKt-fork/releases/download/v$avcodecVersion/libavcodec.tar.xz"
+      URI(url).toURL().openStream().use { input -> archive.outputStream().use(input::copyTo) }
+      val digest = MessageDigest.getInstance("SHA-256").digest(archive.readBytes())
+      val actual = digest.joinToString("") { "%02x".format(it) }
+      check(actual == avcodecSha256) { "Checksum mismatch for $url: $actual" }
+    }
+    exec { commandLine("tar", "-xJf", archive.absolutePath, "-C", outDir.get().asFile.absolutePath) }
+  }
+}
+
 tasks.named("preBuild") {
-  dependsOn(buildZigNativeLibs)
+  dependsOn(buildZigNativeLibs, fetchAvcodec)
 }
 
 kotlin {

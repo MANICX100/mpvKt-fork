@@ -1,6 +1,7 @@
 package live.mehiz.mpvkt.ui.player
 
 import android.content.Context
+import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -249,7 +250,8 @@ class MPVView(context: Context, attributes: AttributeSet? = null) : BaseMPVView(
   }
 
   private fun configureDecoderAndQueue(hw: NativeHardwareProfile) {
-    val tryHw = decoderPreferences.tryHWDecoding.get()
+    val hardwareCodecs = if (decoderPreferences.tryHWDecoding.get()) hardwareCodecs() else emptySet()
+    val tryHw = hardwareCodecs.isNotEmpty()
     val useYuv420p = decoderPreferences.useYUV420P.get()
     val hwdecValue = when {
       !tryHw -> "no"
@@ -257,7 +259,9 @@ class MPVView(context: Context, attributes: AttributeSet? = null) : BaseMPVView(
       else -> "mediacodec,mediacodec-copy"
     }
     mpv.setOptionString("hwdec", hwdecValue)
-    mpv.setOptionString("hwdec-codecs", "all")
+    // Fastest decoder per codec: dedicated hardware, otherwise dav1d for AV1 and FFmpeg for the rest.
+    // Android's own software codecs also answer to MediaCodec. Its AV1 one was far slower than dav1d.
+    if (tryHw) mpv.setOptionString("hwdec-codecs", hardwareCodecs.joinToString(","))
 
     // Native NDK AMediaCodec (bypasses Java JNI MediaCodec overhead) + max VPU operating rate
     // so hardware decoders run at peak clock for 4K60 100Mbps+ and 1.1x-4x speeds.
@@ -279,6 +283,20 @@ class MPVView(context: Context, attributes: AttributeSet? = null) : BaseMPVView(
     if (useYuv420p) {
       mpv.setOptionString("vf", "format=yuv420p")
     }
+  }
+
+  private fun hardwareCodecs(): Set<String> = runCatching {
+    MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+      .filter { !it.isEncoder && it.isHardware() }
+      .flatMap { it.supportedTypes.asList() }
+      .mapNotNullTo(mutableSetOf()) { MPV_CODECS[it.lowercase()] }
+  }.getOrDefault(MPV_CODECS.values.toSet())
+
+  private fun MediaCodecInfo.isHardware(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    isHardwareAccelerated
+  } else {
+    val codec = name.lowercase()
+    !codec.startsWith("omx.google.") && !codec.startsWith("c2.android.") && ".sw." !in codec
   }
 
   private fun configureGpuPipeline() {
@@ -453,5 +471,18 @@ class MPVView(context: Context, attributes: AttributeSet? = null) : BaseMPVView(
     mpv.setOptionString("sub-shadow-offset", subtitlesPreferences.shadowOffset.get().toString())
     mpv.setOptionString("sub-pos", subtitlesPreferences.subPos.get().toString())
     mpv.setOptionString("sub-scale", subtitlesPreferences.subScale.get().toString())
+  }
+
+  private companion object {
+    // Every video decoder FFmpeg can open through MediaCodec, by mpv codec name.
+    val MPV_CODECS = mapOf(
+      MediaFormat.MIMETYPE_VIDEO_AVC to "h264",
+      MediaFormat.MIMETYPE_VIDEO_HEVC to "hevc",
+      MediaFormat.MIMETYPE_VIDEO_AV1 to "av1",
+      MediaFormat.MIMETYPE_VIDEO_VP9 to "vp9",
+      MediaFormat.MIMETYPE_VIDEO_VP8 to "vp8",
+      MediaFormat.MIMETYPE_VIDEO_MPEG2 to "mpeg2video",
+      MediaFormat.MIMETYPE_VIDEO_MPEG4 to "mpeg4",
+    )
   }
 }

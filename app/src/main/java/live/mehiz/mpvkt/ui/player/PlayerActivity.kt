@@ -112,6 +112,7 @@ class PlayerActivity : ComponentActivity() {
   private var lastContainerFps = 0.0
   private var lastPlaybackSpeed = 1.0
   private var localPlayback = false
+  private var skipsLateFrames = false
   private var speedMonitor: Job? = null
   private var playbackPaused = true
   private var reducedSpeed: Double? = null
@@ -220,6 +221,17 @@ class PlayerActivity : ComponentActivity() {
     val speed = requestedSpeed() ?: playerPreferences.defaultSpeed.get().toDouble()
     if (MpvEngine.getPropertyDouble("speed") != speed) MpvEngine.setPropertyDouble("speed", speed)
     updateReadahead(speed)
+    updateFrameSkipping(speed)
+  }
+
+  // Above 1x, let the decoder skip frames no other frame needs once video runs
+  // late. That recovers sync sooner than decoding frames the output discards.
+  private fun updateFrameSkipping(speed: Double) {
+    val skip = speed > 1.0
+    // Leave a framedrop mode from the user's mpv.conf alone.
+    if (skip == skipsLateFrames || (skip && MpvEngine.getPropertyString("framedrop") != "vo")) return
+    MpvEngine.setPropertyString("framedrop", if (skip) "decoder+vo" else "vo")
+    skipsLateFrames = skip
   }
 
   // Scale the threaded demuxer reserve with playback speed.
@@ -837,6 +849,7 @@ class PlayerActivity : ComponentActivity() {
         lastPlaybackSpeed = value
         monitorSpeed(value)
         if (localPlayback) updateReadahead(value)
+        updateFrameSkipping(value)
         updateEffectivePlaybackCadence()
       }
     }

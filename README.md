@@ -17,6 +17,7 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.3.21-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
 [![libmpv](https://img.shields.io/badge/mpv--android--lib-0.2.2-5E2B97?style=for-the-badge&logo=mpv&logoColor=white)](https://github.com/mpv-android/mpv-android)
+[![dav1d](https://img.shields.io/badge/dav1d-1.6.0-FF8800?style=for-the-badge&logo=videolan&logoColor=white)](https://code.videolan.org/videolan/dav1d)
 [![Zig](https://img.shields.io/badge/Native-Zig%200.16.0-F7A41D?style=for-the-badge&logo=zig&logoColor=white)](https://ziglang.org/)
 [![JDK](https://img.shields.io/badge/JDK-21-ED8B00?style=for-the-badge&logo=openjdk&logoColor=white)](https://adoptium.net/)
 
@@ -35,6 +36,8 @@ A media player for Android based on [mpv-android](https://github.com/mpv-android
 
 - On Android 10 and newer, eligible local AVC and HEVC MP4s at up to 1× play directly from MediaCodec to the display surface. The player uses GPU rendering for faster playback, subtitles, filters, custom mpv configurations and nonstandard aspect settings.
 - `mpv-android-lib 0.2.2` (`mpv v0.42.0-dev`, `FFmpeg Lavc63`, `libplacebo v7.399.0`, `hwdec_aimagereader`) with native NDK `AMediaCodec` (`ndk_codec=1`, `operating_rate=240`)
+- FFmpeg's `libavcodec` rebuilt with [dav1d 1.6.0](https://code.videolan.org/videolan/dav1d/-/releases/1.6.0) for AV1. Above 1×, both dav1d and MediaCodec (H.264 and HEVC) skip frames that no other frame needs when video runs late. See [`native/avcodec`](native/avcodec) for the patches and build script.
+- Chooses a decoder per codec: dedicated hardware when the device has it, otherwise dav1d for AV1 and FFmpeg for other formats. Android's own software codecs are not used.
 - Zig native accelerator (`libmpvkt_native.so`) for zero-alloc hardware/SIMD probing, `PR_SET_TIMERSLACK=1`, Android ADPF performance hint sessions, and fast Linux FD/media path resolution
 - Audio-clock synchronization with 1× as the default. Tap the speed button to cycle through your presets, including 1.1×, 2×, 2.5×, 3× and 4× on new installs. Long-press to edit presets or set a default.
 - Local playback adjusts read-ahead with speed. If video falls behind audio at high speed, the player can lower the rate for that session and show a message. See the [physical-device benchmarks](docs/playback-benchmark.md) for limits and test instructions.
@@ -53,6 +56,8 @@ Java 21 is required for building. [Adoptium Temurin JDK 21](https://adoptium.net
 ```bash
 ./gradlew assemblePreview
 ```
+
+The build downloads `libavcodec.tar.xz` from this repository's releases and checks its SHA-256. To build that library yourself, run `native/avcodec/build.sh WORK_DIR` and pass `-PavcodecArchive=WORK_DIR/libavcodec.tar.xz` with an absolute path.
 
 ## License
 
