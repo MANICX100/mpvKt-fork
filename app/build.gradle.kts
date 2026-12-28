@@ -24,8 +24,8 @@ android {
     applicationId = "com.manicx100.mpvktfork"
     minSdk = 24
     targetSdk = 36
-    versionCode = 11
-    versionName = "11"
+    versionCode = 12
+    versionName = "12"
 
     vectorDrawables {
       useSupportLibrary = true
@@ -190,8 +190,8 @@ val buildZigNativeLibs by tasks.registering {
 
 // libavcodec with dav1d 1.6.0. Build it from source with native/avcodec/build.sh
 // and pass -PavcodecArchive=/absolute/path/libavcodec.tar.xz to use a local copy.
-val avcodecVersion = "11"
-val avcodecSha256 = "f28c265cf92bf0bee151ce4715a928adda94ed909919a33ca5cb59774d3a328b"
+val avcodecVersion = "12"
+val avcodecSha256 = "22199e400388f1fe28c9c18c0f731a5519da4a2daaf1e85bb8cfadc076ea5eef"
 val fetchAvcodec by tasks.registering {
   val localArchive = providers.gradleProperty("avcodecArchive")
   val outDir = layout.buildDirectory.dir("generated/avcodec")

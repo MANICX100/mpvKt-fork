@@ -46,10 +46,18 @@ index 0f713ef..4f35c84 100644
      if (res < 0) {
          if (res == AVERROR(EINVAL))
 diff --git a/libavcodec/mediacodecdec.c b/libavcodec/mediacodecdec.c
-index 0551370..89e2e0f 100644
+index 0551370..27dfb2c 100644
 --- a/libavcodec/mediacodecdec.c
 +++ b/libavcodec/mediacodecdec.c
-@@ -38,6 +38,7 @@
+@@ -31,6 +31,7 @@
+ #include "libavutil/opt.h"
+ #include "libavutil/intreadwrite.h"
+ #include "libavutil/pixfmt.h"
++#include "libavutil/time.h"
+ #include "libavutil/internal.h"
+ 
+ #include "avcodec.h"
+@@ -38,6 +39,7 @@
  #include "decode.h"
  #include "h264_parse.h"
  #include "h264_ps.h"
@@ -57,16 +65,21 @@ index 0551370..89e2e0f 100644
  #include "hevc/parse.h"
  #include "hevc/sei.h"
  #include "hwconfig.h"
-@@ -60,6 +61,8 @@ typedef struct MediaCodecContext {
+@@ -60,6 +62,13 @@ typedef struct MediaCodecContext {
      int use_ndk_codec;
      // Ref. MediaFormat KEY_OPERATING_RATE
      int operating_rate;
 +    // Highest HEVC TemporalId the SPS allows, or -1 when unknown.
 +    int hevc_max_tid;
++
++    // Steady skipping while the decoder is overloaded. Times are in microseconds.
++    int64_t skip_start, skip_last, skip_episode, skip_hold;
++    int64_t rate_time;
++    int rate_packets, rate;
  } MediaCodecContext;
  
  static av_cold int mediacodec_decode_close(AVCodecContext *avctx)
-@@ -244,6 +247,7 @@ static int hevc_set_extradata(AVCodecContext *avctx, FFAMediaFormat *format)
+@@ -244,6 +253,7 @@ static int hevc_set_extradata(AVCodecContext *avctx, FFAMediaFormat *format)
          uint8_t *data;
          int data_size;
  
@@ -74,7 +87,7 @@ index 0551370..89e2e0f 100644
          avctx->profile = sps->ptl.general_ptl.profile_idc;
          avctx->level   = sps->ptl.general_ptl.level_idc;
  
-@@ -320,6 +324,7 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
+@@ -320,6 +330,7 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
      if (s->use_ndk_codec < 0)
          s->use_ndk_codec = !av_jni_get_java_vm(avctx);
  
@@ -82,7 +95,7 @@ index 0551370..89e2e0f 100644
      format = ff_AMediaFormat_new(s->use_ndk_codec);
      if (!format) {
          av_log(avctx, AV_LOG_ERROR, "Failed to create media format\n");
-@@ -488,6 +493,40 @@ done:
+@@ -488,6 +499,68 @@ done:
      return ret;
  }
  
@@ -120,15 +133,52 @@ index 0551370..89e2e0f 100644
 +    return 0;
 +}
 +
++/* Players request skipping in bursts, each after video has already stalled.
++ * When requests keep coming, hold the skipping so frames arrive evenly. Only do
++ * so above 120 packets/s, where the remaining frames still make smooth motion. */
++static int should_skip_nonref(AVCodecContext *avctx)
++{
++    MediaCodecContext *s = avctx->priv_data;
++    const int requested = avctx->skip_frame >= AVDISCARD_NONREF;
++    const int64_t now = av_gettime_relative();
++
++    if (!s->skip_start)
++        s->skip_start = s->rate_time = now;
++    if (++s->rate_packets == 32) {
++        s->rate = 32 * INT64_C(1000000) / FFMAX(now - s->rate_time, 1);
++        s->rate_time = now;
++        s->rate_packets = 0;
++    }
++    // Lateness just after a start or seek is normal.
++    if (requested && now - s->skip_start > 1000000) {
++        if (now - s->skip_last > 50000) {
++            if (s->skip_episode && now - FFMAX(s->skip_episode, s->skip_hold) < 2000000)
++                s->skip_hold = now + 10000000;
++            s->skip_episode = now;
++        }
++        s->skip_last = now;
++    }
++    return requested || (now < s->skip_hold && s->rate > 120);
++}
++
  static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
  {
      MediaCodecContext *s = avctx->priv_data;
-@@ -566,6 +605,8 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+@@ -566,6 +639,8 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
          } else if (ret < 0) {
              return ret;
          }
-+        if (avctx->skip_frame >= AVDISCARD_NONREF && packet_is_nonref(avctx, &s->buffered_pkt))
++        if (should_skip_nonref(avctx) && packet_is_nonref(avctx, &s->buffered_pkt))
 +            av_packet_unref(&s->buffered_pkt);
      }
  
      return AVERROR(EAGAIN);
+@@ -576,6 +651,8 @@ static void mediacodec_decode_flush(AVCodecContext *avctx)
+     MediaCodecContext *s = avctx->priv_data;
+ 
+     av_packet_unref(&s->buffered_pkt);
++    s->skip_start = s->skip_last = s->skip_episode = s->skip_hold = 0;
++    s->rate_packets = s->rate = 0;
+ 
+     ff_mediacodec_dec_flush(avctx, s->ctx);
+ }

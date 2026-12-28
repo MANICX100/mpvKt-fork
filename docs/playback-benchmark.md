@@ -148,3 +148,27 @@ Whole-system CPU fell from about 173% to 68% of one core at 1×, and from 230% t
 ### Skipping late frames
 
 Above 1×, mpv runs with `framedrop=decoder+vo`. When video is late, the decoder skips frames that no other frame references. A bitstream check confirmed that every remaining H.264 and HEVC frame stays bit-exact. With the emulator limited to two cores, H.264 through MediaCodec held 1.5× in both rounds, where version 10 fell to 1×. HEVC lag was lower in all six paired runs, although neither version held the requested speed. At 1× and below the previous drop policy applies.
+
+## Version 12: steady skipping, measured on a phone
+
+The Xiaomi M154FF (Android 17, ARM64, 120 Hz panel) played generated 60-second 4K clips through its hardware decoders. Every clip was opened from MediaStore, with five-second samples per speed.
+
+At 1×, 1.1×, 1.5× and 3×, versions 10, 11 and 12 all held the requested speed on every clip tested. At 4×:
+
+| Clip | Version 10 | Version 11 | Version 12 |
+| --- | --- | --- | --- |
+| H.264 4K60, 120 Mb/s | Fell to 3× in 3 of 3 runs | Held 4× in 3 of 3 runs, uneven motion | Held 4× in 2 of 2 runs, even motion |
+| HEVC 4K60 | Held 4× | Held 4× | Held 4× |
+| AV1 4K60 | Held 4× | Held 4× | Held 4× |
+| H.264 4K24 | Held 4× | Held 4× | Held 4× |
+
+SurfaceFlinger presentation times for H.264 4K60 at 4×, over about nine seconds in each of two runs:
+
+| Version | Presentations/s | Longest gap | Gaps over 50 ms |
+| --- | ---: | ---: | ---: |
+| 11 | 90 | 116 ms | 25 per run |
+| 12 | 120.2 | 8 ms | 0 |
+
+Version 11 skipped frames in bursts, after video was already late. Version 12 keeps skipping unreferenced frames for ten seconds once lateness repeats, provided more than 120 frames per second are arriving. Audio and video start up to 34 ms apart for a moment while the hold engages, then sampled lag stays near zero.
+
+The hold drops about half the frames in this clip, and mpv's drop counters do not include them. The benefit depends on the encoder: a clip without unreferenced frames, which is common for phone recordings, cannot be skipped and still falls back to a lower speed.
